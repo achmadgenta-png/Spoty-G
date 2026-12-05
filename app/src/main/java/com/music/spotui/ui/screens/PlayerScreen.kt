@@ -412,6 +412,15 @@ fun PlayerScreen(navController: NavController) {
                 modifier = Modifier
                     .padding(0.dp, 0.dp, 0.dp, 24.dp)
             ){
+                // Spotify-style live lyric line above the title: the synced line
+                // playing right now. Renders nothing when the lyrics are not
+                // synced or not found, so the layout is unchanged for those songs.
+                ActiveLyricLine(
+                    title = songTitle,
+                    artist = songSinger,
+                    album = playerViewModel.currentSongAlbum.value,
+                )
+
                 // Reads each 300ms tick (songProgress recomposition) so it reflects
                 // the current engine — Spotify vs Lossless (Soulseek) vs YouTube.
                 PlayerInfo(

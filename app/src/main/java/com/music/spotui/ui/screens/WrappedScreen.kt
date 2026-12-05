@@ -22,6 +22,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -221,16 +222,32 @@ private suspend fun loadStats(context: Context): WrappedStats {
     // often rate-limited: best effort, the cards that need them are skipped otherwise.
     // Full artist records (photos, genres) for the final artist list, so derived
     // artists get real photos too instead of placeholder circles.
+    // The REST artists endpoint is rate-limited (429) for the web-player token
+    // most of the time, so enrichment is layered: REST first, then the album
+    // cover of the artist's own top track, then a GraphQL artist search
+    // (searchDesktop, the same call the Search screen uses) — a derived artist
+    // must never end up with no image at all.
     val byId = Spotify.artistsByIds(artists.map { it.id }.filter { it.isNotBlank() })
         .getOrNull().orEmpty().associateBy { it.id }
     val full = Spotify.tracksByIds(top.tracks.map { it.id }).getOrNull()?.associateBy { it.id }.orEmpty()
+    val enriched = artists.map { a ->
+        val e = byId[a.id]
+        val withRest = if (e == null) a else a.copy(images = e.images.ifEmpty { a.images }, genres = e.genres)
+        if (withRest.images.isNotEmpty()) withRest else {
+            val cover = top.tracks.firstOrNull { t ->
+                t.artists.any { it.id == a.id || it.name.equals(a.name, true) }
+            }?.album?.images?.firstOrNull()?.url.orEmpty()
+            if (cover.isNotBlank()) withRest.copy(images = listOf(SpotifyImage(url = cover)))
+            else runCatching {
+                Spotify.search(a.name, types = listOf("artist"), limit = 1).getOrNull()
+                    ?.artists?.items?.firstOrNull()?.images?.takeIf { it.isNotEmpty() }
+            }.getOrNull()?.let { withRest.copy(images = it) } ?: withRest
+        }
+    }
     return WrappedStats.from(
         name = ProfileCache.name,
         year = year,
-        artists = artists.map { a ->
-            val e = byId[a.id]
-            if (e == null) a else a.copy(images = e.images.ifEmpty { a.images }, genres = e.genres)
-        },
+        artists = enriched,
         tracks = top.tracks.map { t ->
             val f = full[t.id] ?: return@map t
             t.copy(popularity = f.popularity, album = t.album?.copy(releaseDate = f.album?.releaseDate) ?: f.album)
@@ -241,7 +258,9 @@ private suspend fun loadStats(context: Context): WrappedStats {
     )
 }
 
-/** Top artists derived from the top tracks: most frequent track artists first. */
+/** Top artists derived from the top tracks: most frequent track artists first.
+ * Each derived artist carries the album cover of its first top track, so it
+ * already has a real photo even if every enrichment call below fails. */
 private fun artistsFromTracks(tracks: List<SpotifyTrack>): List<SpotifyArtist> {
     val order = LinkedHashMap<String, SpotifyArtist>()
     val counts = HashMap<String, Int>()
@@ -250,11 +269,26 @@ private fun artistsFromTracks(tracks: List<SpotifyTrack>): List<SpotifyArtist> {
             val key = a.id ?: a.name
             if (key.isBlank() || a.name.isBlank()) return@forEach
             counts[key] = (counts[key] ?: 0) + 1
-            order.putIfAbsent(key, SpotifyArtist(id = a.id.orEmpty(), name = a.name))
+            if (!order.containsKey(key)) {
+                val cover = t.album?.images?.firstOrNull()?.url.orEmpty()
+                order[key] = SpotifyArtist(
+                    id = a.id.orEmpty(), name = a.name,
+                    images = if (cover.isBlank()) emptyList() else listOf(SpotifyImage(url = cover)),
+                )
+            }
         }
     }
     return order.entries.sortedByDescending { counts[it.key] ?: 0 }.take(10).map { it.value }
 }
+
+/** Real photo for a Wrapped artist: its own image, else the album cover of
+ * its first top track, else the #1 track's album cover — never a blank URL,
+ * so callers never have to show an initial letter or a grey CD. */
+private fun WrappedStats.artistPhotoUrl(artist: SpotifyArtist): String =
+    artist.images.firstOrNull()?.url?.takeIf { it.isNotBlank() }
+        ?: tracks.firstOrNull { t -> t.artists.any { it.id == artist.id || it.name.equals(artist.name, true) } }
+            ?.album?.images?.firstOrNull()?.url.orEmpty()
+        .ifBlank { tracks.firstOrNull()?.album?.images?.firstOrNull()?.url.orEmpty() }
 
 /** Last-resort artists from Spotui's own yearly history (name + top cover only). */
 private fun artistsFromLocal(local: YearStats?): List<SpotifyArtist> {
@@ -274,13 +308,19 @@ private fun artistsFromLocal(local: YearStats?): List<SpotifyArtist> {
 private fun Story(s: WrappedStats, playerViewModel: PlayerViewModel, onClose: () -> Unit) {
     val context = LocalContext.current
     val view = LocalView.current
-    val cards = remember(s) { buildCards(s, playerViewModel, context) }
+    // Jump requests from inside a card (e.g. a trading card tapped in the
+    // ripped-open pack): applied here, where `go` lives.
+    var jumpTarget by remember { mutableStateOf<Int?>(null) }
+    val cards = remember(s) { buildCards(s, playerViewModel, context) { jumpTarget = it } }
     var index by remember(s) { mutableIntStateOf(0) }
     var muted by remember { mutableStateOf(false) }
     var playingId by remember { mutableStateOf<String?>(null) }
     val progress = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
     fun go(to: Int) { index = to.coerceIn(0, cards.lastIndex) }
+    LaunchedEffect(jumpTarget) {
+        jumpTarget?.let { go(it); jumpTarget = null }
+    }
 
     // Auto-advance; restarts whenever the card changes.
     LaunchedEffect(index, s) {
@@ -348,7 +388,12 @@ private fun playTrack(t: SpotifyTrack, playerViewModel: PlayerViewModel, context
     SongPlayer.playSong(song.url, context)
 }
 
-private fun buildCards(s: WrappedStats, playerViewModel: PlayerViewModel, context: Context): List<Card> = buildList {
+private fun buildCards(
+    s: WrappedStats,
+    playerViewModel: PlayerViewModel,
+    context: Context,
+    onJump: (Int) -> Unit = {},
+): List<Card> = buildList {
     val local = s.local
     val topTrack = s.tracks.firstOrNull()
     val fmtDay = SimpleDateFormat("MMMM d", Locale.ENGLISH)
@@ -609,6 +654,36 @@ private fun buildCards(s: WrappedStats, playerViewModel: PlayerViewModel, contex
                 )
             })
         }
+        // Top Playlists: counted by Spoty G itself (plays started from a
+        // playlist screen, recorded since v2). Read the year's log directly —
+        // WrappedStats.local is only set for a fully-tracked year, but the
+        // playlist counts are useful even for a partial year.
+        val topPlaylists = getYearStats(context, s.year).playlistPlays.entries
+            .sortedByDescending { it.value }.take(5)
+        add(Card(Backdrop.SWIRL, track = topTrack, shareable = true, ms = 7_000) {
+            Column(Modifier.align(Alignment.Center).fillMaxWidth()) {
+                Headline("Your top playlists", Salmon, Modifier.fillMaxWidth(), 22.sp)
+                Spacer(Modifier.height(18.dp))
+                if (topPlaylists.isEmpty()) {
+                    Body(
+                        "No playlist plays counted yet. Playlist plays have only " +
+                            "been recorded since v2 — play songs from a playlist " +
+                            "and they'll show up here next time.",
+                        Salmon,
+                    )
+                } else {
+                    topPlaylists.forEachIndexed { i, (name, plays) ->
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 6.dp)) {
+                            Text("${i + 1}", color = Color.White, fontFamily = SpotifyMix, fontSize = 16.sp, modifier = Modifier.width(30.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(name, color = Salmon, fontFamily = SpotifyMixTitle, fontWeight = FontWeight.Black, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("$plays ${if (plays == 1) "play" else "plays"}", color = Salmon.copy(alpha = 0.85f), fontFamily = SpotifyMix, fontSize = 13.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        })
         add(Card(Backdrop.SWIRL, track = topTrack, ms = 0) {
             TopSongsPlaylist(s, onPlay = { playAll(s.tracks, playerViewModel, context) })
         })
@@ -652,13 +727,12 @@ private fun buildCards(s: WrappedStats, playerViewModel: PlayerViewModel, contex
             }
         })
         val five = s.artists.take(5)
+        // Index of the pack card itself: the five trading cards follow it in
+        // reverse rank order (rank 5 first, rank 1 last), so rank r lives at
+        // packIndex + 1 + (5 - r) and the pack can jump straight to any card.
+        val packIndex = size
         add(Card(Backdrop.GLOW_PURPLE, ms = 0) {
-            Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
-                CardPack(s.year, five.size)
-                Spacer(Modifier.height(24.dp))
-                Body("Tap to rip open", Color.White, bold = true)
-                Body("*crinkle crinkle*", Color.White)
-            }
+            TradingCardPack(s, five, packIndex, onJump)
         })
         five.indices.reversed().forEach { i ->
             val a = five[i]
@@ -678,7 +752,7 @@ private fun buildCards(s: WrappedStats, playerViewModel: PlayerViewModel, contex
                         Headline("#${i + 1}", Lavender, size = 28.sp)
                         Spacer(Modifier.height(12.dp))
                     }
-                    ArtistTradingCard(a.name, a.images.firstOrNull()?.url, i + 1, s.year, sparkle = isTop)
+                    ArtistTradingCard(a.name, s.artistPhotoUrl(a).ifBlank { null }, i + 1, s.year, sparkle = isTop)
                 }
             })
         }
@@ -1069,6 +1143,91 @@ private fun BoxScope.TopSongsPlaylist(s: WrappedStats, onPlay: () -> Unit) {
     }
 }
 
+/**
+ * The trading-card pack, interactive like Spotify's: tap the sealed pack to
+ * rip it open, then the five artist cards spill out one by one — tap any of
+ * them to jump straight to that artist's full card. The inner clickables
+ * consume the tap, so the story's tap-to-advance does not fire instead.
+ */
+@OptIn(ExperimentalGlideComposeApi::class)
+@Composable
+private fun BoxScope.TradingCardPack(
+    s: WrappedStats,
+    five: List<SpotifyArtist>,
+    packIndex: Int,
+    onJump: (Int) -> Unit,
+) {
+    var ripped by remember { mutableStateOf(false) }
+    Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+        if (!ripped) {
+            Box(
+                Modifier.clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) { ripped = true },
+                contentAlignment = Alignment.Center,
+            ) { CardPack(s.year, five.size) }
+            Spacer(Modifier.height(24.dp))
+            Body("Tap to rip open", Color.White, bold = true)
+            Body("*crinkle crinkle*", Color.White)
+        } else {
+            Headline("Pack ripped open!", Lavender, size = 26.sp)
+            Spacer(Modifier.height(8.dp))
+            Body("Tap a card to see it up close.", Lavender)
+            Spacer(Modifier.height(18.dp))
+            five.forEachIndexed { i, artist ->
+                val rank = i + 1
+                // Trading cards follow the pack in reverse rank order.
+                val cardIndex = packIndex + 1 + (five.size - rank)
+                val photo = s.artistPhotoUrl(artist)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 5.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF1E1445))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) { onJump(cardIndex) }
+                        .padding(10.dp),
+                ) {
+                    if (photo.isNotBlank()) {
+                        GlideImage(
+                            model = photo, contentDescription = null, contentScale = ContentScale.Crop,
+                            failure = placeholder(R.drawable.placeholder),
+                            modifier = Modifier.size(52.dp).clip(CircleShape).border(2.dp, Color.White, CircleShape),
+                        )
+                    } else {
+                        Box(
+                            Modifier.size(52.dp).clip(CircleShape).border(2.dp, Color.White, CircleShape)
+                                .background(Brush.linearGradient(listOf(Lavender, Color(0xFF7FF4FF)))),
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "#$rank ${artist.name}", color = Color.White,
+                            fontFamily = SpotifyMixTitle, fontWeight = FontWeight.Black, fontSize = 16.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        Text("Top artist card", color = Lavender, fontFamily = SpotifyMix, fontSize = 13.sp)
+                    }
+                    Text("›", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "See them all", color = Color.Black, fontFamily = SpotifyMix, fontWeight = FontWeight.Bold,
+                modifier = Modifier.clip(CircleShape).background(Color.White)
+                    .clickable(onClick = { onJump(packIndex + 1) })
+                    .padding(horizontal = 22.dp, vertical = 10.dp),
+            )
+        }
+    }
+}
+
 @Composable
 private fun CardPack(year: Int, count: Int) {
     val t by rememberInfiniteTransition(label = "pack").animateFloat(-4f, 4f, infiniteRepeatable(tween(1_800), RepeatMode.Reverse), label = "pack")
@@ -1096,16 +1255,52 @@ private fun CardPack(year: Int, count: Int) {
 private fun ArtistTradingCard(name: String, image: String?, rank: Int, year: Int, sparkle: Boolean) {
     val enter = remember { Animatable(0f) }
     LaunchedEffect(Unit) { enter.animateTo(1f, tween(700, easing = FastOutSlowInEasing)) }
-    Box(Modifier.graphicsLayer { translationX = (1 - enter.value) * 600f; rotationZ = (1 - enter.value) * 14f; alpha = enter.value }) {
+    // Tap the card to flip it: front is the photo + name, back is the rank.
+    var flipped by remember { mutableStateOf(false) }
+    Box(
+        Modifier.graphicsLayer { translationX = (1 - enter.value) * 600f; rotationZ = (1 - enter.value) * 14f; alpha = enter.value }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) { flipped = !flipped },
+    ) {
         Row(
             Modifier.width(280.dp).height(IntrinsicSize.Min).clip(RoundedCornerShape(18.dp)).background(Color(0xFF101010))
                 .border(1.dp, Color.White.copy(alpha = 0.15f), RoundedCornerShape(18.dp)),
         ) {
+            if (flipped) {
+                Column(
+                    Modifier.weight(1f).padding(18.dp).height(280.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Text(
+                        "#$rank", color = if (sparkle) Color(0xFFE8D27A) else Lavender,
+                        fontFamily = SpotifyMixTitle, fontWeight = FontWeight.Black, fontSize = 72.sp,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(name, color = Color.White, fontFamily = SpotifyMixTitle, fontWeight = FontWeight.Black, fontSize = 24.sp, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(8.dp))
+                    Text("$year WRAPPED", color = Lavender, fontFamily = SpotifyMix, fontSize = 14.sp)
+                    Spacer(Modifier.height(16.dp))
+                    Text("Tap to flip back", color = Color.White.copy(alpha = 0.6f), fontFamily = SpotifyMix, fontSize = 13.sp)
+                }
+            } else {
             Column(Modifier.weight(1f).padding(18.dp)) {
-                GlideImage(
-                    model = image, contentDescription = null, contentScale = ContentScale.Crop, failure = placeholder(R.drawable.placeholder),
-                    modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(CircleShape).border(3.dp, Color.White.copy(alpha = 0.8f), CircleShape),
-                )
+                // Real photo only: a missing photo shows a plain gradient disc,
+                // never the grey CD placeholder or an initial letter.
+                if (!image.isNullOrBlank()) {
+                    GlideImage(
+                        model = image, contentDescription = null, contentScale = ContentScale.Crop, failure = placeholder(R.drawable.placeholder),
+                        modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(CircleShape).border(3.dp, Color.White.copy(alpha = 0.8f), CircleShape),
+                    )
+                } else {
+                    Box(
+                        Modifier.fillMaxWidth().aspectRatio(1f).clip(CircleShape)
+                            .border(3.dp, Color.White.copy(alpha = 0.8f), CircleShape)
+                            .background(Brush.linearGradient(listOf(Lavender, Color(0xFF7FF4FF)))),
+                    )
+                }
                 Spacer(Modifier.height(14.dp))
                 Text(name, color = if (sparkle) Color(0xFFE8D27A) else Lavender, fontFamily = SpotifyMixTitle, fontWeight = FontWeight.Black, fontSize = 26.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
@@ -1115,6 +1310,7 @@ private fun ArtistTradingCard(name: String, image: String?, rank: Int, year: Int
                     maxLines = 1, softWrap = false, modifier = Modifier.align(Alignment.Center).graphicsLayer { rotationZ = 90f },
                 )
             }
+            } // end else (front side)
         }
         if (sparkle) Sparkles(Modifier.matchParentSize())
     }
@@ -1151,7 +1347,10 @@ private fun BoxScope.TopArtistsCard(s: WrappedStats) {
                 a.forEachIndexed { i, artist ->
                     val (x, y, d) = spots[i]
                     Appear(delayMs = 120 * i) {
-                        val url = artist.images.firstOrNull()?.url.orEmpty()
+                        // Real photo (artist image, else its top track's album
+                        // cover, else the #1 track's cover) — never an initial
+                        // letter or the grey CD placeholder.
+                        val url = s.artistPhotoUrl(artist)
                         if (url.isNotBlank()) {
                             GlideImage(
                                 model = url, contentDescription = null, contentScale = ContentScale.Crop,
@@ -1159,18 +1358,10 @@ private fun BoxScope.TopArtistsCard(s: WrappedStats) {
                                 modifier = Modifier.offset(x = (x * 240).dp, y = (y * 150).dp).size(d.dp).clip(CircleShape).border(2.dp, Color.White, CircleShape),
                             )
                         } else {
-                            // No photo (e.g. artist derived from tracks and the
-                            // enrichment failed): initial letter, not a grey CD.
                             Box(
                                 modifier = Modifier.offset(x = (x * 240).dp, y = (y * 150).dp).size(d.dp).clip(CircleShape)
-                                    .border(2.dp, Color.White, CircleShape).background(Color(0xFF3A2A6E)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    artist.name.firstOrNull()?.uppercase() ?: "♪", color = Lavender,
-                                    fontFamily = SpotifyMixTitle, fontWeight = FontWeight.Black, fontSize = (d / 3).sp,
-                                )
-                            }
+                                    .border(2.dp, Color.White, CircleShape).background(Brush.linearGradient(listOf(Lavender, Color(0xFF7FF4FF)))),
+                            )
                         }
                     }
                 }
@@ -1196,27 +1387,14 @@ private fun BoxScope.SummaryCard(s: WrappedStats) {
                 .padding(3.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xFF161616)).padding(18.dp),
         ) {
             // Round photo of the #1 artist; the #1 song's album cover when the
-            // artist has no photo — never the grey placeholder CD.
-            val heroImage = s.artists.firstOrNull()?.images?.firstOrNull()?.url
-                ?: s.tracks.firstOrNull()?.album?.images?.firstOrNull()?.url.orEmpty()
-            val heroName = s.artists.firstOrNull()?.name.orEmpty()
+            // artist has no photo — never the grey placeholder CD or an initial.
+            val heroImage = s.artists.firstOrNull()?.let { s.artistPhotoUrl(it) }.orEmpty()
             if (heroImage.isNotBlank()) {
                 GlideImage(
                     model = heroImage, contentDescription = null, contentScale = ContentScale.Crop,
                     failure = placeholder(R.drawable.placeholder),
                     modifier = Modifier.size(180.dp).clip(CircleShape).align(Alignment.CenterHorizontally),
                 )
-            } else if (heroName.isNotBlank()) {
-                Box(
-                    modifier = Modifier.size(180.dp).clip(CircleShape).background(Color(0xFF2A2A2A))
-                        .align(Alignment.CenterHorizontally),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        heroName.first().uppercase(), color = Salmon,
-                        fontFamily = SpotifyMixTitle, fontWeight = FontWeight.Black, fontSize = 72.sp,
-                    )
-                }
             }
             Spacer(Modifier.height(16.dp))
             Row {
@@ -1319,7 +1497,7 @@ fun WrappedHubScreen(navController: NavController) {
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             GlideImage(
-                                model = a.images.firstOrNull()?.url, contentDescription = null, contentScale = ContentScale.Crop,
+                                model = s.artistPhotoUrl(a).ifBlank { null }, contentDescription = null, contentScale = ContentScale.Crop,
                                 failure = placeholder(R.drawable.placeholder), modifier = Modifier.size(110.dp).clip(CircleShape),
                             )
                             Spacer(Modifier.height(8.dp))

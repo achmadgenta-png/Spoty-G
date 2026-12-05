@@ -76,6 +76,7 @@ import com.music.spotui.ui.navigation.Routes
 import com.music.spotui.ui.navigation.albumRoute
 import com.music.spotui.ui.navigation.artistRoute
 import com.music.spotui.ui.navigation.categoryRoute
+import com.music.spotui.ui.navigation.playlistRoute
 import com.music.spotui.ui.navigation.showRoute
 import com.music.spotui.ui.theme.AppBackground
 import com.music.spotui.ui.theme.AppPalette
@@ -139,15 +140,17 @@ fun SumUpSearchScreen(
     }
     // Live Spotify search results for the current query.
     val searchedList = results.songs
-    // One relevance-mixed list (songs, artists, albums interleaved) instead of
-    // separate type sections — matches how most music apps present search.
-    val mixed = remember(results) { mixSearchResults(results) }
+    // One relevance-mixed list (songs, artists, albums, playlists interleaved)
+    // instead of separate type sections — matches how most music apps present
+    // search. A query about playlists puts playlist results first.
+    val mixed = remember(results, text) { mixSearchResults(results, text) }
     // The filter chips narrow that list to one type; "All" keeps the mix.
     val filteredMixed = remember(mixed, filter) {
         when (filter) {
             "Songs" -> mixed.filterIsInstance<SearchRow.Song>()
             "Artists" -> mixed.filterIsInstance<SearchRow.Artist>()
             "Albums" -> mixed.filterIsInstance<SearchRow.Album>()
+            "Playlists" -> mixed.filterIsInstance<SearchRow.Playlist>()
             else -> mixed
         }
     }
@@ -324,6 +327,9 @@ fun SumUpSearchScreen(
                         ))
                         navController.navigate(albumRoute(row.album.name, row.album.artists))
                     }
+                    is SearchRow.Playlist -> SearchPlaylistRow(row.playlist) {
+                        navController.navigate(playlistRoute(row.playlist.id, row.playlist.name))
+                    }
                 }
             }
             // ── Podcasts: shows (→ detail) then individual episodes (→ play) ──
@@ -358,27 +364,35 @@ fun SumUpSearchScreen(
     }
 }
 
-/** A single row in the search results: a track, an artist, or an album. */
+/** A single row in the search results: a track, an artist, an album or a playlist. */
 sealed class SearchRow {
     data class Song(val song: SongsModel) : SearchRow()
     data class Artist(val artist: com.music.spotui.data.entity.ArtistsModel) : SearchRow()
     data class Album(val album: com.music.spotui.data.entity.AlbumsModel) : SearchRow()
+    data class Playlist(val playlist: com.music.spotui.data.entity.PlaylistsModel) : SearchRow()
 }
 
 /**
- * Interleaves the three result types into one list, weighted toward songs
+ * Interleaves the result types into one list, weighted toward songs
  * (2 songs per artist+album cycle) so the list reads as mixed rather than
  * grouped, while songs — the most common search intent — stay prominent.
+ * A query about playlists ("playlist ...") puts playlist results first,
+ * like Spotify does.
  */
-private fun mixSearchResults(results: SearchResults): List<SearchRow> {
+private fun mixSearchResults(results: SearchResults, query: String = ""): List<SearchRow> {
     val songs = results.songs.iterator()
     val artists = results.artists.iterator()
     val albums = results.albums.iterator()
+    val playlists = results.playlists.iterator()
     val out = ArrayList<SearchRow>()
-    while (songs.hasNext() || artists.hasNext() || albums.hasNext()) {
+    if (query.contains("playlist", ignoreCase = true)) {
+        while (playlists.hasNext()) out += SearchRow.Playlist(playlists.next())
+    }
+    while (songs.hasNext() || artists.hasNext() || albums.hasNext() || playlists.hasNext()) {
         repeat(2) { if (songs.hasNext()) out += SearchRow.Song(songs.next()) }
         if (artists.hasNext()) out += SearchRow.Artist(artists.next())
         if (albums.hasNext()) out += SearchRow.Album(albums.next())
+        if (playlists.hasNext()) out += SearchRow.Playlist(playlists.next())
     }
     return out
 }
@@ -393,7 +407,7 @@ private fun SearchFilterChips(selected: String, onSelect: (String) -> Unit) {
             .padding(horizontal = 16.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        listOf("All", "Songs", "Artists", "Albums").forEach { label ->
+        listOf("All", "Playlists", "Songs", "Artists", "Albums").forEach { label ->
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
@@ -770,6 +784,40 @@ fun SearchAlbumRow(album: com.music.spotui.data.entity.AlbumsModel, onClick: () 
         Column {
             Text(text = album.name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             Text(text = "Album • ${album.artists}", color = Color.Gray, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+        }
+    }
+}
+
+@OptIn(ExperimentalGlideComposeApi::class)
+@Composable
+fun SearchPlaylistRow(playlist: com.music.spotui.data.entity.PlaylistsModel, onClick: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(16.dp, 8.dp)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) { onClick() },
+    ) {
+        GlideImage(
+            modifier = Modifier
+                .padding(0.dp, 0.dp, 10.dp, 0.dp)
+                .size(48.dp)
+                .clip(RoundedCornerShape(6.dp)),
+            model = playlist.coverUri,
+            contentScale = ContentScale.Crop,
+            failure = placeholder(R.drawable.placeholder),
+            loading = placeholder(R.drawable.placeholder),
+            contentDescription = "",
+        )
+        Column {
+            Text(text = playlist.name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+            Text(
+                text = "Playlist" + (if (playlist.owner.isNotBlank()) " • ${playlist.owner}" else ""),
+                color = Color.Gray, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1,
+            )
         }
     }
 }

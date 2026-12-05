@@ -261,6 +261,13 @@ class Api @Inject constructor(
                     songs = res.tracks?.items.orEmpty().map { it.toSongModel() },
                     albums = res.albums?.items.orEmpty().map { it.toAlbumModel() },
                     artists = res.artists?.items.orEmpty().map { it.toArtistModel() },
+                    playlists = res.playlists?.items.orEmpty().map {
+                        com.music.spotui.data.entity.PlaylistsModel(
+                            id = it.id, name = it.name,
+                            coverUri = it.images.firstOrNull()?.url ?: "",
+                            owner = it.owner?.displayName ?: "",
+                        )
+                    },
                     shows = podcasts?.shows?.items.orEmpty().map { it.toPodcastModel() },
                     episodes = podcasts?.episodes?.items.orEmpty().map { it.toEpisodeSongModel(null) },
                 )))

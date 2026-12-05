@@ -268,9 +268,9 @@ fun LibraryScreen(navController: NavController) {
             )
         }
 
-        // Filter + sort chips. Sort is by name only: LibraryEntry carries no
-        // added-at / last-played timestamp, so "recently added" / "last played"
-        // orders can't be derived from the data that exists.
+        // Filter + sort chips. Added / last-played sorts use the timestamps
+        // recorded since v2 (addedTs / lastPlayedTs on LibraryEntry); entries
+        // from before that (0) sort last, they are not dropped.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -284,6 +284,8 @@ fun LibraryScreen(navController: NavController) {
             LibraryChip("Artists", filter == LibraryFilter.ARTISTS) { filter = LibraryFilter.ARTISTS }
             LibraryChip("A–Z", sort == LibrarySort.NAME_ASC) { sort = LibrarySort.NAME_ASC }
             LibraryChip("Z–A", sort == LibrarySort.NAME_DESC) { sort = LibrarySort.NAME_DESC }
+            LibraryChip("Baru ditambahkan", sort == LibrarySort.ADDED_DESC) { sort = LibrarySort.ADDED_DESC }
+            LibraryChip("Terakhir diputar", sort == LibrarySort.PLAYED_DESC) { sort = LibrarySort.PLAYED_DESC }
             LibraryChip("Default", sort == LibrarySort.DEFAULT) { sort = LibrarySort.DEFAULT }
         }
 
@@ -352,18 +354,26 @@ fun LibraryScreen(navController: NavController) {
                     LibraryFilter.PLAYLISTS, LibraryFilter.ALBUMS -> emptyList()
                     else -> searchedArtists
                 }
-                // Name sort, with pinned entries kept on top (stable sort, so
-                // the chosen order is preserved inside each group).
+                // Sort, with pinned entries kept on top (stable sort, so the
+                // chosen order is preserved inside each group). Timestamp
+                // sorts put unknown (0, pre-v2) entries last.
                 val nameSortedEntries = when (sort) {
                     LibrarySort.NAME_ASC -> typeFilteredEntries.sortedBy { it.name.lowercase() }
                     LibrarySort.NAME_DESC -> typeFilteredEntries.sortedByDescending { it.name.lowercase() }
+                    LibrarySort.ADDED_DESC -> typeFilteredEntries.sortedWith(
+                        compareByDescending<LibraryEntry> { it.addedTs > 0 }.thenByDescending { it.addedTs },
+                    )
+                    LibrarySort.PLAYED_DESC -> typeFilteredEntries.sortedWith(
+                        compareByDescending<LibraryEntry> { it.lastPlayedTs > 0 }.thenByDescending { it.lastPlayedTs },
+                    )
                     LibrarySort.DEFAULT -> typeFilteredEntries
                 }
                 val sortedEntries = nameSortedEntries.sortedByDescending { it.spotifyId in pinnedIds }
                 val sortedArtists = when (sort) {
                     LibrarySort.NAME_ASC -> typeFilteredArtists.sortedBy { it.name.lowercase() }
                     LibrarySort.NAME_DESC -> typeFilteredArtists.sortedByDescending { it.name.lowercase() }
-                    LibrarySort.DEFAULT -> typeFilteredArtists
+                    // Artists carry no timestamps: keep library order.
+                    else -> typeFilteredArtists
                 }
                 if (gridView) LibraryGridScreen(PaddingValues(0.dp), sortedEntries, sortedArtists, navController, pinnedIds, ::togglePin)
                 else SumUpLibraryScreen(PaddingValues(0.dp), sortedEntries, sortedArtists, navController, pinnedIds, ::togglePin)
@@ -542,7 +552,7 @@ private fun openLibraryEntry(entry: LibraryEntry, navController: NavController) 
 }
 
 private enum class LibraryFilter { ALL, PLAYLISTS, ALBUMS, ARTISTS }
-private enum class LibrarySort { DEFAULT, NAME_ASC, NAME_DESC }
+private enum class LibrarySort { DEFAULT, NAME_ASC, NAME_DESC, ADDED_DESC, PLAYED_DESC }
 
 /** Pill chip for the library filter/sort row. */
 @Composable

@@ -18,9 +18,9 @@ android {
         minSdk = 26
         targetSdk = 34
         // Version reset to 1 / 1 for Spoty G as a new app (user-approved, 2026-12-05).
-        // v2 bumps versionCode to 2 (versionName stays "1") so it upgrades v1 directly.
-        versionCode = 2
-        versionName = "1"
+        // v3 (1.1) bumps versionCode to 3 so it upgrades v2 directly.
+        versionCode = 3
+        versionName = "1.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

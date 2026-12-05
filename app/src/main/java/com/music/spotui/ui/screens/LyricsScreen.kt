@@ -66,6 +66,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -391,6 +392,41 @@ fun InlineLyrics(
             }
         }
     }
+}
+
+/**
+ * Spotify-style live lyric line for the Player's main area: the one synced
+ * line playing right now, above the title, following the song's position.
+ * Shares the Player's LyricsViewModel (same nav entry, keyed load), so it
+ * costs no extra fetch. Renders nothing — no placeholder, no empty space —
+ * while loading, when the lyrics are not synced, or when there are none.
+ */
+@Composable
+fun ActiveLyricLine(title: String, artist: String, album: String) {
+    val vm: LyricsViewModel = hiltViewModel()
+    LaunchedEffect(title, artist) {
+        val durationSec = (SongPlayer.getDuration() / 1000).toInt()
+        vm.load(title, artist, album, durationSec)
+    }
+    val state by vm.state.collectAsState()
+    val playback by rememberLyricsPlayback()
+    val loaded = state as? LyricsViewModel.State.Loaded ?: return
+    val lyrics = loaded.lyrics
+    if (!lyrics.synced) return
+    val activeIndex = activeIndexFor(lyrics, playback.positionMs)
+    val line = lyrics.lines.getOrNull(activeIndex)?.text?.takeIf { it.isNotBlank() } ?: return
+    Text(
+        text = line,
+        color = Color.White,
+        fontSize = 17.sp,
+        fontWeight = FontWeight.Bold,
+        textAlign = TextAlign.Center,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 28.dp, vertical = 2.dp),
+    )
 }
 
 @Composable
