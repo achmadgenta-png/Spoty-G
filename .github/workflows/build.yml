@@ -10,6 +10,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # PERMANENT release signing for Spoty G (2026-12-05): the keystore file
+      # spotyg-release.keystore at the repo root is the ONE fixed release key.
+      # NEVER replace or delete it — if it is lost, every user must uninstall
+      # before they can install any later build. Passwords live only in
+      # GitHub Actions Secrets (KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD),
+      # never in the repo. This step writes keystore.properties from those
+      # secrets so app/build.gradle.kts signs the release build with it.
+      - name: Write release signing config
+        run: |
+          cat > keystore.properties <<'EOF'
+          storeFile=spotyg-release.keystore
+          storePassword=${{ secrets.KEYSTORE_PASSWORD }}
+          keyAlias=${{ secrets.KEY_ALIAS }}
+          keyPassword=${{ secrets.KEY_PASSWORD }}
+          EOF
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
