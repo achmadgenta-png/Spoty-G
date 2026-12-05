@@ -5,6 +5,7 @@ import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -95,9 +96,9 @@ object Downloads {
         var zeroChunks = 0
         lastDownloadHttpCode = 0
         // Capture the coroutine context here: inside the blocking use {} lambdas
-        // below, coroutineContext isn't visible, so cancellation is checked
+        // below, the suspend context isn't visible, so cancellation is checked
         // through this snapshot instead.
-        val callerContext = coroutineContext
+        val callerContext = currentCoroutineContext()
         downloadProgress[query] = 0
         try {
             java.io.BufferedOutputStream(tmpFile.outputStream()).use { output ->
