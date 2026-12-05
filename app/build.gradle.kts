@@ -21,8 +21,11 @@ android {
         // v3 (1.1) bumps versionCode to 3 so it upgrades v2 directly.
         // 1.2 bumps versionCode to 4: permanent release signing + strict
         // YouTube title/artist matching (no more wrong-song playback).
-        versionCode = 4
-        versionName = "1.2"
+        // 1.3 bumps versionCode to 5: download stall fix — httpDownloadRanged
+        // fails fast on a stalled stream, honours cancel, and re-resolves an
+        // expired (403) YouTube URL up to 2 times; cancelAll clears stuck entries.
+        versionCode = 5
+        versionName = "1.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

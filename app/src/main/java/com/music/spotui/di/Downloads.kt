@@ -5,6 +5,7 @@ import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -55,6 +56,9 @@ object Downloads {
             )
         }
 
+    // Last HTTP status from a failed ranged download (403 = expired googlevideo URL).
+    @Volatile private var lastDownloadHttpCode: Int = 0
+
     /**
      * Download [url] to [tmpFile] using HTTP **Range** requests in chunks, reporting
      * progress (0..100) for [query]. A single full-file GET of a googlevideo stream gets
@@ -63,8 +67,15 @@ object Downloads {
      * short connection (retried a few times on reset); writing is append-continuous so a
      * retried chunk resumes from the current byte position. Returns true iff the whole
      * file was written. Falls back gracefully if the server ignores Range (HTTP 200).
+     *
+     * Stall guard: a chunk that writes 0 bytes while the server still owes data
+     * (HTTP 206, total > position) means the stream is stuck — two such chunks in a
+     * row fail fast with "Stream stalled (no data)" instead of spinning at 0% forever.
+     * Cancellation is honoured between chunks via [ensureActive], so [cancelAll] stops
+     * a stuck download instead of leaving it spinning. A 403 is recorded separately
+     * in [lastDownloadHttpCode] (expired googlevideo URL) so the caller can re-resolve.
      */
-    private fun httpDownloadRanged(url: String, tmpFile: java.io.File, query: String): Boolean {
+    private suspend fun httpDownloadRanged(url: String, tmpFile: java.io.File, query: String): Boolean {
         if (url.startsWith("file://")) {
             val path = android.net.Uri.parse(url).path ?: return false
             val source = java.io.File(path)
@@ -81,10 +92,15 @@ object Downloads {
         val chunk = 8L * 1024 * 1024 // 8 MB
         var total = -1L
         var position = 0L
+        var zeroChunks = 0
+        lastDownloadHttpCode = 0
         downloadProgress[query] = 0
         try {
             java.io.BufferedOutputStream(tmpFile.outputStream()).use { output ->
                 outer@ while (true) {
+                    // Honour cancellation: a blocking read can't see it, but between
+                    // chunks we can stop instead of looping forever.
+                    coroutineContext.ensureActive()
                     val end = if (total > 0) minOf(position + chunk - 1, total - 1) else position + chunk - 1
                     var attempt = 0
                     var fullBody = false
@@ -95,7 +111,12 @@ object Downloads {
                         try {
                             val code = conn.responseCode
                             if (code !in 200..299) {
-                                lastDownloadError = "Stream returned HTTP $code"
+                                lastDownloadHttpCode = code
+                                lastDownloadError = if (code == 403) {
+                                    "Stream expired (HTTP 403)"
+                                } else {
+                                    "Stream returned HTTP $code"
+                                }
                                 return false
                             }
                             if (total < 0) {
@@ -104,6 +125,7 @@ object Downloads {
                                     ?: conn.contentLengthLong
                             }
                             fullBody = code == 200 // server ignored Range → whole file in one body
+                            val chunkStart = position
                             conn.inputStream.use { input ->
                                 val buf = ByteArray(64 * 1024)
                                 while (true) {
@@ -119,6 +141,17 @@ object Downloads {
                                         }
                                     }
                                 }
+                            }
+                            // A chunk that wrote nothing while the server still owes
+                            // bytes is a stalled stream — fail instead of spinning at 0%.
+                            if (position == chunkStart) {
+                                zeroChunks++
+                                if (zeroChunks >= 2) {
+                                    lastDownloadError = "Stream stalled (no data)"
+                                    return false
+                                }
+                            } else {
+                                zeroChunks = 0
                             }
                             break // this chunk completed
                         } catch (e: Exception) {
@@ -139,6 +172,8 @@ object Downloads {
             }
             downloadProgress[query] = 100
             return total <= 0 || position >= total
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             lastDownloadError = e.message ?: "Download error"
             return false
@@ -154,11 +189,18 @@ object Downloads {
     private val jobs = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
 
     /**
-     * Stop every pending download. Tracks still waiting for a slot stop at once; the
-     * few already transferring finish (blocking reads don't see cancellation).
+     * Stop every pending download. Cancels the jobs and drops their UI entries at
+     * once, so a stuck download vanishes from the Downloads screen immediately
+     * instead of lingering at 0%. Transfers check for cancellation between chunks
+     * ([httpDownloadRanged]), so in-flight downloads stop promptly too; any job
+     * that was already finishing cleans up its own entries as usual.
      */
     fun cancelAll() {
         jobs.values.forEach { it.cancel() }
+        jobs.clear()
+        downloading.clear()
+        downloadingSongs.clear()
+        downloadProgress.clear()
         onDownloadsChanged?.invoke()
     }
 
@@ -272,28 +314,41 @@ object Downloads {
 
         val query = song.url
         // Resolve a fresh network stream URL (bypass any local-file short-circuit),
-        // walking the ranked video candidates like playback does.
-        val playback = SongPlayer.resolveYtPlayback(query, dlQuality.audioQuality, appContext) ?: run {
-            if (ytFirst && downloadDeezerRaw(song, appContext, heldDeezer!!)) return true
-            lastDownloadError = "Couldn't resolve a stream"
-            return false
-        }
+        // walking the ranked video candidates like playback does. A googlevideo URL
+        // can expire mid-download (HTTP 403) — then re-resolve from scratch
+        // (skipSavedMatch) up to 2 times with a fresh .part file before giving up.
+        var attempt = 0
+        while (true) {
+            val playback = SongPlayer.resolveYtPlayback(
+                query, dlQuality.audioQuality, appContext, skipSavedMatch = attempt > 0,
+            ) ?: run {
+                if (ytFirst && downloadDeezerRaw(song, appContext, heldDeezer!!)) return true
+                lastDownloadError = "Couldn't resolve a stream"
+                return false
+            }
 
-        val dir = java.io.File(appContext.filesDir, "downloads").apply { mkdirs() }
-        val outFile = java.io.File(dir, "${song.id}.m4a")
-        val tmpFile = java.io.File(dir, "${song.id}.part")
+            val dir = java.io.File(appContext.filesDir, "downloads").apply { mkdirs() }
+            val outFile = java.io.File(dir, "${song.id}.m4a")
+            val tmpFile = java.io.File(dir, "${song.id}.part")
+            runCatching { tmpFile.delete() }
 
-        if (!httpDownloadRanged(playback.streamUrl, tmpFile, song.url)) {
-            runCatching { tmpFile.delete() }
-            return false
+            if (!httpDownloadRanged(playback.streamUrl, tmpFile, song.url)) {
+                runCatching { tmpFile.delete() }
+                if (lastDownloadHttpCode == 403 && attempt < 2) {
+                    attempt++
+                    Log.d(TAG, "YouTube URL expired (403), re-resolving (attempt $attempt): ${song.title}")
+                    continue
+                }
+                return false
+            }
+            if (!tmpFile.renameTo(outFile)) {
+                lastDownloadError = "Couldn't save file"
+                runCatching { tmpFile.delete() }
+                return false
+            }
+            com.music.spotui.data.preferences.addDownload(appContext, song, outFile.absolutePath)
+            return true
         }
-        if (!tmpFile.renameTo(outFile)) {
-            lastDownloadError = "Couldn't save file"
-            runCatching { tmpFile.delete() }
-            return false
-        }
-        com.music.spotui.data.preferences.addDownload(appContext, song, outFile.absolutePath)
-        return true
     }
 
     /**
