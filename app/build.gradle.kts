@@ -17,9 +17,11 @@ android {
         applicationId = "com.music.spotyg"
         minSdk = 26
         targetSdk = 34
-        // Must exceed every published build: 1.5 shipped as versionCode 14 ("1.4").
-        versionCode = 20
-        versionName = "1.7.2"
+        // Version reset to 1 / 1 for Spoty G as a new app (user-approved, 2026-12-05).
+        // NOTE: versionCode 1 is LOWER than the previously shipped 20, so this build
+        // cannot upgrade an existing install — uninstall the old Spoty G first.
+        versionCode = 1
+        versionName = "1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
