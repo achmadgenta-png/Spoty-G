@@ -94,13 +94,17 @@ object Downloads {
         var position = 0L
         var zeroChunks = 0
         lastDownloadHttpCode = 0
+        // Capture the coroutine context here: inside the blocking use {} lambdas
+        // below, coroutineContext isn't visible, so cancellation is checked
+        // through this snapshot instead.
+        val callerContext = coroutineContext
         downloadProgress[query] = 0
         try {
             java.io.BufferedOutputStream(tmpFile.outputStream()).use { output ->
                 outer@ while (true) {
                     // Honour cancellation: a blocking read can't see it, but between
                     // chunks we can stop instead of looping forever.
-                    coroutineContext.ensureActive()
+                    callerContext.ensureActive()
                     val end = if (total > 0) minOf(position + chunk - 1, total - 1) else position + chunk - 1
                     var attempt = 0
                     var fullBody = false
