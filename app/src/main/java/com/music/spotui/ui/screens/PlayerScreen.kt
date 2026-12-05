@@ -427,6 +427,7 @@ fun PlayerScreen(navController: NavController) {
                     songTitle, songSinger, songId, context, isLiked,
                     source = SongPlayer.currentSource,
                     quality = SongPlayer.currentQuality,
+                    isCover = SongPlayer.currentIsCover,
                     onArtistClick = {
                         val track = queueSongs.firstOrNull { it.id == songId }
                         playerViewModel.goToArtist(track?.spotifyTrackId.orEmpty(), songSinger) { route ->
@@ -695,6 +696,10 @@ fun PlayerInfo(
     isLiked: MutableState<Boolean>,
     source: String = "",
     quality: String = "",
+    // True when the playing YouTube stream is a cover of the requested track
+    // (only possible when the user asked for a cover). Shown on the badge so
+    // a cover is never passed off as the original.
+    isCover: Boolean = false,
     onArtistClick: (() -> Unit)? = null,
     spotifyTrackId: String = "",
     onShowSavedIn: (() -> Unit)? = null,
@@ -782,7 +787,8 @@ fun PlayerInfo(
                             // Append the stream quality (codec/bitrate or FLAC depth)
                             // so the user can see what they're actually hearing.
                             text = (if (source == "YouTube") "Streamed" else source) +
-                                (if (quality.isNotBlank()) " • $quality" else ""),
+                                (if (quality.isNotBlank()) " • $quality" else "") +
+                                (if (isCover) " • Cover" else ""),
                             color = badgeColor,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,

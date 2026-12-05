@@ -77,6 +77,13 @@ object SongPlayer {
     // "OPUS 141 kbps"), shown next to the source badge.
     @Volatile var currentQuality: String = ""
         private set
+    // True when the CURRENT YouTube stream is a cover version of the requested
+    // track. A cover is only ever picked when the user actually asked for one
+    // (see the strict matching in resolveVideoCandidates) — and then the
+    // Player badge shows " • Cover" so it is never passed off as the original.
+    @Volatile var currentIsCover: Boolean = false
+        private set
+    private val coverCache = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
     private val qualityCache = java.util.concurrent.ConcurrentHashMap<String, String>()
     // Maps a "title artist" play query -> the track's real Spotify id, so the
     // lossless resolver can be seeded from a play site that only has the query.
@@ -221,12 +228,15 @@ object SongPlayer {
         streamCache.remove(song)
         sourceCache.remove(song)
         qualityCache.remove(song)
+        coverCache.remove(song)
     }
 
     fun playSong(song: String, context: Context) {
         val appContext = context.applicationContext
         appCtx = appContext
         currentRequest = song
+        // A new track clears the previous track's badge (including "Cover").
+        currentIsCover = false
         retriedRequest = null
         preloadedNext = null
         // A manual play (tap / next / prev) supersedes any in-flight crossfade.
@@ -360,6 +370,8 @@ object SongPlayer {
             if (playback != null) {
                 val ytQuality = ytQualityLabel(playback)
                 currentSource = "YouTube"; currentQuality = ytQuality
+                currentIsCover = lastYtIsCover
+                coverCache[song] = lastYtIsCover
                 streamCache[song] = playback.streamUrl
                 sourceCache[song] = "YouTube"
                 qualityCache[song] = ytQuality
@@ -505,6 +517,7 @@ object SongPlayer {
         if (fast != null) {
             currentSource = sourceCache[song] ?: currentSource
             currentQuality = qualityCache[song].orEmpty()
+            currentIsCover = coverCache[song] ?: false
             startStream(song, fast, ctx, streamMimeType(fast, sourceCache[song].orEmpty()), lookahead = false)
             upgradeToFlac(song, ctx) // no-op (just the look-ahead) when already lossless
             return
@@ -577,6 +590,7 @@ object SongPlayer {
         performCrossfade(400, djMode = false)
         currentSource = sourceCache[song] ?: currentSource
         currentQuality = qualityCache[song].orEmpty()
+        currentIsCover = coverCache[song] ?: false
         Log.d(TAG, "switched seamlessly to $currentSource for: $song")
         return true
     }
@@ -735,6 +749,9 @@ object SongPlayer {
         appContext: Context,
         forPlayback: Boolean = false,
     ): String? {
+        // A new resolve clears the previous track's badge state; the winning
+        // branch below sets it again (YouTube also sets currentIsCover).
+        if (forPlayback) currentIsCover = false
         // Imported local files: the play query IS the file's content:// / file:// URI.
         // ExoPlayer plays it directly (FLAC/MP3/WAV/… via its built-in extractors).
         if (song.startsWith("content://") || song.startsWith("file://")) {
@@ -803,6 +820,7 @@ object SongPlayer {
                 if (forPlayback) {
                     currentSource = cachedSource ?: "YouTube"
                     currentQuality = qualityCache[song] ?: ""
+                    currentIsCover = coverCache[song] ?: false
                 }
                 return cachedUrl
             }
@@ -872,7 +890,11 @@ object SongPlayer {
             ?: resolveYtPlayback(song, quality.audioQuality, appContext, skipSavedMatch = true)
             ?: return heldDeezer?.let(::useHeldDeezer)
         val ytQuality = ytQualityLabel(playback)
-        if (forPlayback) currentQuality = ytQuality
+        if (forPlayback) {
+            currentQuality = ytQuality
+            currentIsCover = lastYtIsCover
+        }
+        coverCache[song] = lastYtIsCover
         streamCache[song] = playback.streamUrl
         sourceCache[song] = "YouTube"
         qualityCache[song] = ytQuality
@@ -1089,7 +1111,6 @@ object SongPlayer {
     }
 
     private fun CandidateScore.isAcceptableMatch(): Boolean {
-        val durationStrong = durationScore?.let { it >= 0.94 } ?: false
         val albumUseful = albumScore?.let { it >= 0.45 } ?: false
         val hasDuration = durationScore != null
         val minScore = when {
@@ -1099,20 +1120,26 @@ object SongPlayer {
             else -> 1.2
         }
 
-        // Duration is deliberately weighted heavily, as in spotify_to_ytmusic,
-        // but these gates prevent a same-length wrong-artist song from winning.
-        // If Spotify did not ask for a remix/live/acoustic/etc version, do not
-        // let that alternate upload win just because its title and length are close.
-        // When duration is missing, allow strong title+artist/album matches
-        // instead of rejecting every possible candidate.
+        // STRICT matching (1.2): a candidate is only the requested recording when
+        // its TITLE is substantially the same (titleScore >= 0.60) AND its
+        // artist really matches (artistEvidence >= 0.30). Duration used to be
+        // able to carry a same-length wrong song past the gates (duration is
+        // weighted x5, and a durationStrong match only needed artist >= 0.20)
+        // — that is how "when the party's over" / "Love Is Gone" /
+        // "Please Don't Go" played a different song's audio. Duration now
+        // NEVER lowers the artist bar: a same-title, same-length track by a
+        // different artist is a cover or the wrong artist, and is refused.
+        // If Spotify did not ask for a remix/live/acoustic/cover/etc version,
+        // do not let that alternate upload win just because its title and
+        // length are close. When duration is missing, allow strong
+        // title+artist/album matches instead of rejecting every candidate.
         val hasUnexpectedHardAlternate = hardVersionMarkers(unexpectedAlternates).isNotEmpty()
         return score >= minScore &&
             !hasUnexpectedHardAlternate &&
-            titleScore >= 0.35 &&
+            titleScore >= 0.60 &&
             (
-                artistEvidenceScore >= 0.25 ||
-                    (albumUseful && artistEvidenceScore >= 0.18) ||
-                    (durationStrong && artistEvidenceScore >= 0.20)
+                artistEvidenceScore >= 0.30 ||
+                    (albumUseful && artistEvidenceScore >= 0.20)
                 )
     }
 
@@ -1244,6 +1271,12 @@ object SongPlayer {
                 accepted.distinctBy { it.id }
             } else {
                 val best = ranked.firstOrNull()
+                // STRICT matching (1.2): when no candidate is an acceptable
+                // match, FAIL HONESTLY. The old best-effort fallback took the
+                // top-3 scorers even when every title was different — that is
+                // how a tapped track played a completely different song's
+                // audio. A wrong song is worse than silence: the caller shows
+                // "Couldn't find a playable stream for this track" instead.
                 Log.w(
                     TAG,
                     "resolveVideoId: no acceptable match for '$searchText' " +
@@ -1252,36 +1285,51 @@ object SongPlayer {
                         "artist=${"%.2f".format(best?.artistEvidenceScore ?: 0.0)} " +
                         "duration=${"%.2f".format(best?.durationScore ?: 0.0)} " +
                         "album=${"%.2f".format(best?.albumScore ?: 0.0)} " +
-                        "alt=${best?.unexpectedAlternates.orEmpty().joinToString("/")}) — best-effort fallback",
+                        "alt=${best?.unexpectedAlternates.orEmpty().joinToString("/")}) — refusing best-effort fallback",
                 )
-                // Never fail the track outright here: first try acceptable
-                // matches in ANY edition (explicit vs clean must not stop
-                // playback), then the best-scoring few — a close match beats
-                // silence at 0:00.
-                val anyEdition = ranked.filter { it.isAcceptableMatch() }.map { it.item }
-                (if (anyEdition.isNotEmpty()) anyEdition else ranked.take(3).map { it.item })
-                    .distinctBy { it.id }
+                // Acceptable matches in ANY edition (explicit vs clean must not
+                // stop playback) are still fine — they passed the strict
+                // title+artist gates above. Anything else is refused.
+                ranked.filter { it.isAcceptableMatch() }.map { it.item }.distinctBy { it.id }
             }
         } else {
-            // Legacy/plain queries without registered Spotify metadata: keep the
-            // old best-effort ordering.
+            // Legacy/plain queries without registered Spotify metadata: only
+            // VERIFIED candidates whose title really matches the query are
+            // returned. The old code appended every unverified candidate too,
+            // so a same-length wrong-title track could play. A short title
+            // ("lovely") is accepted when it is contained in the query text;
+            // longer titles need a real bigram similarity.
+            fun titleMatches(h: SongItem): Boolean {
+                val cleanTitle = norm(h.title.substringBefore('(').substringBefore('['))
+                return (cleanTitle.isNotEmpty() && qn.contains(cleanTitle)) ||
+                    bigramSimilarity(h.title, searchText) >= 0.50
+            }
             val verifiedRanked = scored
-                .filter { verified(it.first) }
+                .filter { verified(it.first) && titleMatches(it.first) }
                 .sortedByDescending { it.second }
                 .map { it.first }
-            val restRanked = scored
-                .filter { !verified(it.first) }
-                .sortedByDescending { it.second }
-                .map { it.first }
-            (explicitFirst(verifiedRanked) + explicitFirst(restRanked))
+            explicitFirst(verifiedRanked)
                 .filter(::isRequestedEdition)
                 .distinctBy { it.id }
         }
 
-        if (ordered.isEmpty()) return emptyList()
+        if (ordered.isEmpty()) {
+            Log.w(TAG, "resolveVideoId: no strict match for: $searchText — failing honestly, no wrong song will play")
+            return emptyList()
+        }
         val chosen = ordered.first()
+        // Whether each returned candidate is a cover, for the Player badge.
+        // A cover is only in this list when the requested title itself says
+        // "cover" (otherwise isAcceptableMatch rejects it as an unexpected
+        // alternate) — the badge then labels it instead of passing it off
+        // as the original.
+        ordered.forEach { item ->
+            coverByVideoId[item.id] = versionMarkers(
+                listOf(item.title, item.album?.name.orEmpty()).joinToString(" "),
+            ).contains("cover")
+        }
         if (transferScored.isEmpty() && !verified(chosen)) {
-            Log.w(TAG, "resolveVideoId: no verified match for: $searchText (want=${wantSec}s) — best-effort '${chosen.title}'")
+            Log.w(TAG, "resolveVideoId: unverified match for: $searchText (want=${wantSec}s) — '${chosen.title}'")
         }
         val chosenScore = transferScored.firstOrNull { it.item.id == chosen.id }
         Log.d(
@@ -1303,7 +1351,15 @@ object SongPlayer {
     // ── Saved YouTube matches ──
     // Which video a track resolved to never changes (stream URLs expire in hours), so
     // it is kept across launches. Liked songs are matched ahead in the background.
-    private const val MATCH_PREF = "yt_matches"
+    // v2 (1.2): the old "yt_matches" store was filled by the LOOSE matcher and
+    // can hold wrong songs — it is abandoned, every track re-resolves once
+    // under the strict matcher.
+    private const val MATCH_PREF = "yt_matches_v2"
+    // Whether each resolved videoId is a cover (filled in by
+    // resolveVideoCandidates for the candidates it returns).
+    private val coverByVideoId = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+    // Whether the video the last resolveYtPlayback call actually played is a cover.
+    @Volatile private var lastYtIsCover: Boolean = false
     private const val WARM_LIMIT = 40
     @Volatile private var warmJob: kotlinx.coroutines.Job? = null
 
@@ -1386,7 +1442,10 @@ object SongPlayer {
                         connectivityManager = connectivityManager,
                     )
                 } ?: Result.failure(java.io.IOException("timed out"))).fold(
-                    onSuccess = { rememberMatch(appContext, query, videoId); return it },
+                    onSuccess = {
+                        lastYtIsCover = coverByVideoId[videoId] ?: false
+                        rememberMatch(appContext, query, videoId); return it
+                    },
                     onFailure = { Log.w(TAG, "stream failed for $videoId (${it.message}) — trying next candidate for: ${searchTextForPlayback(query)}") },
                 )
             }

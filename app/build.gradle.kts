@@ -19,8 +19,10 @@ android {
         targetSdk = 34
         // Version reset to 1 / 1 for Spoty G as a new app (user-approved, 2026-12-05).
         // v3 (1.1) bumps versionCode to 3 so it upgrades v2 directly.
-        versionCode = 3
-        versionName = "1.1"
+        // 1.2 bumps versionCode to 4: permanent release signing + strict
+        // YouTube title/artist matching (no more wrong-song playback).
+        versionCode = 4
+        versionName = "1.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
