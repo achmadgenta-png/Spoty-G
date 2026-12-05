@@ -36,7 +36,7 @@ fun UpdatePrompt() {
     AlertDialog(
         onDismissRequest = { update = null },
         title = { Text("Update available") },
-        text = { Text("Spotui ${info.version} is out (you have ${BuildConfig.VERSION_NAME}). Update to get the latest fixes and features.") },
+        text = { Text("Spoty G ${info.version} is out (you have ${BuildConfig.VERSION_NAME}). Update to get the latest fixes and features.") },
         confirmButton = {
             TextButton(onClick = {
                 runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.url))) }

@@ -1,10 +1,9 @@
 package com.music.spotui.ui.screens
 
 import android.annotation.SuppressLint
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -37,6 +36,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,29 +47,42 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
 import androidx.navigation.NavController
+import com.music.spotui.BuildConfig
+import com.music.spotui.data.api.ProfileCache
+import com.music.spotui.data.api.UpdateChecker
 import com.music.spotui.data.preferences.CROSSFADE_MAX_MS
 import com.music.spotui.data.preferences.StreamQuality
+import com.music.spotui.data.preferences.clearListeningHistory
 import com.music.spotui.data.preferences.getCellularQuality
 import com.music.spotui.data.preferences.getCrossfadeMs
 import com.music.spotui.data.preferences.setCrossfadeMs
 import com.music.spotui.data.preferences.getDownloadQuality
 import com.music.spotui.data.preferences.getLyricTranslateLang
+import com.music.spotui.data.preferences.isCrossfadeDjMode
 import com.music.spotui.data.preferences.isDohFallbackEnabled
+import com.music.spotui.data.preferences.isLibraryGridView
 import com.music.spotui.data.preferences.isVideoFallbackEnabled
+import com.music.spotui.data.preferences.setCrossfadeDjMode
 import com.music.spotui.data.preferences.setDohFallbackEnabled
 import com.music.spotui.data.preferences.getWifiQuality
 import com.music.spotui.data.preferences.setCellularQuality
 import com.music.spotui.data.preferences.setDownloadQuality
+import com.music.spotui.data.preferences.setLibraryGridView
 import com.music.spotui.data.preferences.setLyricTranslateLang
 import com.music.spotui.data.preferences.setVideoFallbackEnabled
 import com.music.spotui.data.preferences.setWifiQuality
 import com.music.spotui.data.preferences.MusicSource
 import com.music.spotui.data.preferences.getPrimaryMusicSource
+import com.music.spotui.data.preferences.isChristmasThemeEnabled
 import com.music.spotui.data.preferences.isYoutubeLoggedIn
+import com.music.spotui.data.preferences.setChristmasThemeEnabled
 import com.music.spotui.data.preferences.setPrimaryMusicSource
 import com.music.spotui.ui.theme.AppBackground
 import com.music.spotui.ui.theme.AppPalette
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val translateLanguages by lazy {
     Locale.getISOLanguages()
@@ -78,15 +91,22 @@ private val translateLanguages by lazy {
         .sortedBy { it.second }
 }
 
+/**
+ * Settings, grouped Spotify-style. Only reachable from the profile menu
+ * (Home avatar › Settings and privacy) — there is no other shortcut to it.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(navController: NavController) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) { ProfileCache.ensure(context) }
 
     var wifiQ by remember { mutableStateOf(getWifiQuality(context)) }
     var cellQ by remember { mutableStateOf(getCellularQuality(context)) }
     var dlQ by remember { mutableStateOf(getDownloadQuality(context)) }
     var crossfadeMs by remember { mutableStateOf(getCrossfadeMs(context).toFloat()) }
+    var djMode by remember { mutableStateOf(isCrossfadeDjMode(context)) }
     var videoFallback by remember { mutableStateOf(isVideoFallbackEnabled(context)) }
     var dohFallback by remember { mutableStateOf(isDohFallbackEnabled(context)) }
     var selectedLanguage by remember { mutableStateOf(getLyricTranslateLang(context)) }
@@ -98,6 +118,7 @@ fun SettingsScreen(navController: NavController) {
     var primarySource by remember {
         mutableStateOf(getPrimaryMusicSource(context) ?: MusicSource.YOUTUBE_MUSIC)
     }
+    var checkingUpdate by remember { mutableStateOf(false) }
 
     Scaffold(
         containerColor = AppBackground,
@@ -127,58 +148,54 @@ fun SettingsScreen(navController: NavController) {
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 8.dp)
         ) {
-            SectionTitle("Audio quality")
-            QualityPicker(
-                title = "Streaming over Wi-Fi",
-                selected = wifiQ,
-            ) { wifiQ = it; setWifiQuality(context, it) }
-
-            QualityPicker(
-                title = "Streaming over cellular",
-                selected = cellQ,
-            ) { cellQ = it; setCellularQuality(context, it) }
-
-            QualityPicker(
-                title = "Download quality",
-                selected = dlQ,
-            ) { dlQ = it; setDownloadQuality(context, it) }
-
-            // Lossless FLAC comes from the Tidal community backend (no login) and, if
-            // connected, Deezer HiFi. Falls back to best-quality YouTube on a miss.
-            val losslessNote = if (deezerConnected) {
-                "Lossless: Tidal (free) + Deezer${if (deezerTier.isNotBlank()) " $deezerTier" else ""} — real FLAC"
-            } else {
-                "Lossless: Tidal community FLAC (no login needed) — or add Deezer HiFi below"
-            }
+            // ── Account ────────────────────────────────────────────────
+            SectionTitle("Account")
             Text(
-                losslessNote,
-                color = Color(0xFFB3B3B3),
-                fontSize = 12.sp,
-                modifier = Modifier.padding(start = 4.dp, top = 6.dp),
+                text = "Logged in as ${ProfileCache.name ?: "Spotify user"}",
+                color = Color.White,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(vertical = 8.dp),
+            )
+            Text(
+                text = "Log out",
+                color = Color(0xFFE57373),
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable {
+                        com.music.spotui.data.api.SpotifySession.setSpDc(context, "")
+                        com.music.spotui.data.api.Api.HomeCache.clear()
+                        navController.navigate(com.music.spotui.ui.navigation.Routes.Login.route) {
+                            popUpTo(0) { inclusive = true }
+                        }
+                    }
+                    .padding(vertical = 14.dp)
             )
 
             Spacer(Modifier.height(12.dp))
-            SectionTitle("Matching")
+            // ── Content and display ────────────────────────────────────
+            SectionTitle("Content and display")
+            var christmas by remember { mutableStateOf(isChristmasThemeEnabled(context)) }
             SettingsSwitchRow(
-                title = "Allow video fallback",
-                subtitle = "Use regular YouTube videos only after Music song results fail",
-                checked = videoFallback,
+                title = "Christmas theme",
+                subtitle = "Snowflakes and frost on Home in winter (December to February).",
+                checked = christmas,
             ) {
-                videoFallback = it
-                setVideoFallbackEnabled(context, it)
+                christmas = it
+                setChristmasThemeEnabled(context, it)
             }
-
+            var gridView by remember { mutableStateOf(isLibraryGridView(context)) }
             SettingsSwitchRow(
-                title = "DNS-over-HTTPS fallback",
-                subtitle = "If your Private DNS blocks YouTube, retry lookups via Cloudflare / Google DNS so tracks can still play",
-                checked = dohFallback,
+                title = "Library grid view",
+                subtitle = "Show your library as a grid instead of a list.",
+                checked = gridView,
             ) {
-                dohFallback = it
-                setDohFallbackEnabled(context, it)
+                gridView = it
+                setLibraryGridView(context, it)
             }
-
-            Spacer(Modifier.height(12.dp))
-            SectionTitle("Lyrics")
             val languageMatches = remember(languageQuery) {
                 val query = languageQuery.trim()
                 if (query.isBlank()) {
@@ -248,7 +265,20 @@ fun SettingsScreen(navController: NavController) {
             )
 
             Spacer(Modifier.height(12.dp))
-            SectionTitle("Crossfade")
+            // ── Privacy and social ─────────────────────────────────────
+            SectionTitle("Privacy and social")
+            SettingsInfoText("Your listening history and stats stay on this device — they are never uploaded.")
+            SettingsActionRow(
+                title = "Clear listening history",
+                subtitle = "Erases plays logged on this device (history and local stats)",
+            ) {
+                clearListeningHistory(context)
+                Toast.makeText(context, "Listening history cleared", Toast.LENGTH_SHORT).show()
+            }
+
+            Spacer(Modifier.height(12.dp))
+            // ── Playback ───────────────────────────────────────────────
+            SectionTitle("Playback")
             Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -278,8 +308,42 @@ fun SettingsScreen(navController: NavController) {
                     inactiveTrackColor = Color(0xFF333333),
                 ),
             )
+            // Only meaningful while crossfade is on, so it is hidden when off.
+            if (crossfadeMs > 0f) {
+                SettingsSwitchRow(
+                    title = "DJ-style crossfade",
+                    subtitle = "Filter the outgoing track low and the incoming track high during the blend",
+                    checked = djMode,
+                ) {
+                    djMode = it
+                    setCrossfadeDjMode(context, it)
+                }
+            }
+            SettingsSwitchRow(
+                title = "Allow video fallback",
+                subtitle = "Use regular YouTube videos only after Music song results fail",
+                checked = videoFallback,
+            ) {
+                videoFallback = it
+                setVideoFallbackEnabled(context, it)
+            }
+            SettingsSwitchRow(
+                title = "DNS-over-HTTPS fallback",
+                subtitle = "If your Private DNS blocks YouTube, retry lookups via Cloudflare / Google DNS so tracks can still play",
+                checked = dohFallback,
+            ) {
+                dohFallback = it
+                setDohFallbackEnabled(context, it)
+            }
+
             Spacer(Modifier.height(12.dp))
-            SectionTitle("Music source")
+            // ── Notifications ──────────────────────────────────────────
+            SectionTitle("Notifications")
+            SettingsInfoText("Spoty G doesn't send notifications. New releases show up in Your Updates, in the profile menu.")
+
+            Spacer(Modifier.height(12.dp))
+            // ── Apps and devices ───────────────────────────────────────
+            SectionTitle("Apps and devices")
             SourceSettingRow(
                 title = "YouTube Music",
                 subtitle = if (youtubeConnected) "Connected — explicit and age-restricted playback enabled" else "Login required for explicit and age-restricted songs",
@@ -349,11 +413,53 @@ fun SettingsScreen(navController: NavController) {
             }
 
             Spacer(Modifier.height(12.dp))
+            // ── Data-saving and offline ────────────────────────────────
+            SectionTitle("Data-saving and offline")
+            QualityPicker(
+                title = "Streaming over cellular",
+                selected = cellQ,
+            ) { cellQ = it; setCellularQuality(context, it) }
+            SettingsInfoText("Downloads are stored on this device and play offline.")
+            SettingsActionRow(
+                title = "Downloads",
+                subtitle = "See and manage your downloaded tracks",
+            ) {
+                navController.navigate(com.music.spotui.ui.navigation.Routes.Downloads.route)
+            }
+
+            Spacer(Modifier.height(12.dp))
+            // ── Media quality ──────────────────────────────────────────
+            SectionTitle("Media quality")
+            QualityPicker(
+                title = "Streaming over Wi-Fi",
+                selected = wifiQ,
+            ) { wifiQ = it; setWifiQuality(context, it) }
+
+            QualityPicker(
+                title = "Download quality",
+                selected = dlQ,
+            ) { dlQ = it; setDownloadQuality(context, it) }
+
+            // FLAC comes from the Tidal community backend (no login) and, if
+            // connected, Deezer HiFi. Falls back to best-quality YouTube on a miss.
+            val losslessNote = if (deezerConnected) {
+                "FLAC: Tidal (free) + Deezer${if (deezerTier.isNotBlank()) " $deezerTier" else ""} — real FLAC"
+            } else {
+                "FLAC: Tidal community FLAC (no login needed) — or add Deezer HiFi below"
+            }
+            Text(
+                losslessNote,
+                color = Color(0xFFB3B3B3),
+                fontSize = 12.sp,
+                modifier = Modifier.padding(start = 4.dp, top = 6.dp),
+            )
+
+            Spacer(Modifier.height(12.dp))
             SectionTitle("Soulseek (experimental)")
             var soulseekOn by remember { mutableStateOf(com.music.spotui.data.preferences.isSoulseekEnabled(context)) }
             SettingsSwitchRow(
                 title = "Soulseek lossless fallback",
-                subtitle = "With Lossless selected, fetch FLACs from Soulseek (peer-to-peer) for playback and downloads. Uses data and shows your IP to peers.",
+                subtitle = "With FLAC selected, fetch FLACs from Soulseek (peer-to-peer) for playback and downloads. Uses data and shows your IP to peers.",
                 checked = soulseekOn,
             ) {
                 soulseekOn = it
@@ -383,36 +489,62 @@ fun SettingsScreen(navController: NavController) {
             }
 
             Spacer(Modifier.height(12.dp))
-            SectionTitle("Appearance")
-            var christmas by remember { mutableStateOf(com.music.spotui.data.preferences.isChristmasThemeEnabled(context)) }
-            SettingsSwitchRow(
-                title = "Christmas theme",
-                subtitle = "Snowflakes and frost on Home in winter (December to February).",
-                checked = christmas,
-            ) {
-                christmas = it
-                com.music.spotui.data.preferences.setChristmasThemeEnabled(context, it)
-            }
+            // ── Advertising ────────────────────────────────────────────
+            SectionTitle("Advertising")
+            SettingsInfoText("Spoty G is free and ad-free — no ads, and nothing about your listening is sold to advertisers.")
 
             Spacer(Modifier.height(12.dp))
-            SectionTitle("Account")
+            // ── About and support ──────────────────────────────────────
+            SectionTitle("About and support")
             Text(
-                text = "Log out",
-                color = Color(0xFFE57373),
+                text = "Spoty G ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                color = Color.White,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable {
-                        com.music.spotui.data.api.SpotifySession.setSpDc(context, "")
-                        com.music.spotui.data.api.Api.HomeCache.clear()
-                        navController.navigate(com.music.spotui.ui.navigation.Routes.Login.route) {
-                            popUpTo(0) { inclusive = true }
-                        }
-                    }
-                    .padding(vertical = 14.dp)
+                modifier = Modifier.padding(vertical = 8.dp),
             )
+            SettingsActionRow(
+                title = if (checkingUpdate) "Checking for updates…" else "Check for updates",
+                subtitle = "Check GitHub for a newer Spoty G release",
+            ) {
+                if (checkingUpdate) return@SettingsActionRow
+                checkingUpdate = true
+                scope.launch {
+                    val fresh = withContext(Dispatchers.IO) {
+                        UpdateChecker.check(context, BuildConfig.VERSION_NAME, force = true)
+                    }
+                    checkingUpdate = false
+                    if (fresh != null) {
+                        runCatching {
+                            context.startActivity(
+                                android.content.Intent(
+                                    android.content.Intent.ACTION_VIEW,
+                                    android.net.Uri.parse(fresh.url),
+                                )
+                            )
+                        }
+                    } else {
+                        Toast.makeText(
+                            context,
+                            "You're up to date (${BuildConfig.VERSION_NAME})",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                }
+            }
+            SettingsActionRow(
+                title = "Spoty G on GitHub",
+                subtitle = "Releases, source code and issue reports",
+            ) {
+                runCatching {
+                    context.startActivity(
+                        android.content.Intent(
+                            android.content.Intent.ACTION_VIEW,
+                            android.net.Uri.parse("https://github.com/achmadgenta-png/Spoty-G/releases/latest"),
+                        )
+                    )
+                }
+            }
             Spacer(Modifier.height(40.dp))
         }
     }
@@ -482,6 +614,36 @@ private fun SettingsSwitchRow(
             ),
         )
     }
+}
+
+/** A tappable row that does something (navigation or an action), never decorative. */
+@Composable
+private fun SettingsActionRow(
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 10.dp),
+    ) {
+        Text(title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        Text(subtitle, color = Color(0xFFB3B3B3), fontSize = 12.sp)
+    }
+}
+
+/** Plain info text for a section that has no setting of its own. */
+@Composable
+private fun SettingsInfoText(text: String) {
+    Text(
+        text = text,
+        color = Color(0xFFB3B3B3),
+        fontSize = 13.sp,
+        modifier = Modifier.padding(vertical = 8.dp),
+    )
 }
 
 @Composable

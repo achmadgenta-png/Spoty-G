@@ -14,7 +14,10 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -48,6 +51,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -64,6 +68,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -132,6 +137,8 @@ fun PlayerScreen(navController: NavController) {
     var showMenu by remember { mutableStateOf(false) }
     var showLyrics by remember { mutableStateOf(false) }
     var showSavedIn by remember { mutableStateOf(false) }
+    // "Try another source" in flight — disables the button until it resolves.
+    var tryingAlternate by remember { mutableStateOf(false) }
 
     BackHandler(enabled = showLyrics) {
         showLyrics = false
@@ -418,6 +425,73 @@ fun PlayerScreen(navController: NavController) {
                     onShowSavedIn = { showSavedIn = true },
                 )
 
+                // "Try another source" — always visible (not buried in the options
+                // sheet): re-resolves the playing track through a different engine
+                // (Deezer when it wasn't playing, otherwise a fresh YouTube pick).
+                // The source badge above updates because PlayerInfo re-reads
+                // SongPlayer.currentSource on every progress tick.
+                val currentTrackUrl = queueSongs.firstOrNull { it.id == songId }?.url.orEmpty()
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(25.dp, 2.dp, 25.dp, 0.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .border(
+                            1.dp,
+                            if (tryingAlternate) Color(0xFF555555) else Color(0xFF3A3A3A),
+                            RoundedCornerShape(8.dp),
+                        )
+                        .clickable(
+                            enabled = !tryingAlternate && currentTrackUrl.isNotBlank(),
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) {
+                            tryingAlternate = true
+                            SongPlayer.tryAlternateSource(currentTrackUrl, context) { ok ->
+                                tryingAlternate = false
+                                // The user may have skipped to another track while
+                                // resolving — only toast for the track that was tapped.
+                                if (playerViewModel.currentSongId.value != songId) return@tryAlternateSource
+                                if (ok) {
+                                    Toast.makeText(
+                                        context,
+                                        "Now streaming from ${SongPlayer.currentSource}",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                } else {
+                                    Toast.makeText(
+                                        context,
+                                        "Couldn't find another source for this track",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            }
+                        }
+                        .padding(12.dp, 9.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = null,
+                        tint = if (tryingAlternate) Color.Gray else Color.White,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (tryingAlternate) "Trying another source…" else "Try another source",
+                            color = if (tryingAlternate) Color.Gray else Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "Currently: ${SongPlayer.currentSource}",
+                            color = Color.Gray,
+                            fontSize = 11.sp,
+                        )
+                    }
+                }
+
                 // Smooth scrubbing: while dragging, the thumb follows the finger
                 // locally (no seek per delta — that fired a web seek on every pixel
                 // and fought the polled position, making it jerky). We seek ONCE on
@@ -489,6 +563,7 @@ fun PlayerScreen(navController: NavController) {
 
                 Spacer(modifier = Modifier.padding(5.dp))
                 PlayerFull(songPlayingState, playerViewModel, context, isLiked, shuffle, repeat, queueSongs)
+                PlayerExtraControls(playerViewModel, context)
             }
 
             // Spotify-style bottom row: current audio device (Connect) on the left,
@@ -958,6 +1033,102 @@ fun PlayerFull(
             painter = painterResource(id = R.drawable.ic_repeat),
             contentDescription = "")
     }
+}
+
+/** Speeds the speed chip cycles through (tap to step to the next one). */
+private val PLAYBACK_SPEEDS = listOf(1f, 1.25f, 1.5f, 2f, 0.75f, 0.5f)
+private val PLAYBACK_SPEED_LABELS = listOf("1×", "1.25×", "1.5×", "2×", "0.75×", "0.5×")
+
+/**
+ * Extra player controls under the transport buttons: Smart Shuffle (unplayed
+ * tracks first), Autoplay on/off, playback speed, and the system Equalizer —
+ * the equalizer chip only appears when the device actually has an equalizer
+ * panel to open (no dead button when it doesn't).
+ */
+@Composable
+private fun PlayerExtraControls(
+    playerViewModel: PlayerViewModel,
+    context: Context,
+) {
+    val smartOn = playerViewModel.smartShuffleEnabled
+    val autoplayOn = playerViewModel.autoplayRadioEnabled
+    var speedIdx by remember {
+        mutableIntStateOf(
+            PLAYBACK_SPEEDS.indexOf(SongPlayer.getPlaybackSpeed()).takeIf { it >= 0 } ?: 0
+        )
+    }
+    // Re-resolve per track: the audio session only exists once a player does.
+    val eqIntent = remember(playerViewModel.currentSongId.value) { equalizerIntent(context) }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(25.dp, 2.dp, 25.dp, 0.dp),
+    ) {
+        PlayerControlChip(
+            label = "Smart Shuffle",
+            selected = smartOn,
+            onClick = { playerViewModel.setSmartShuffle(!smartOn, context) },
+        )
+        PlayerControlChip(
+            label = "Autoplay",
+            selected = autoplayOn,
+            onClick = { playerViewModel.setAutoplayEnabled(!autoplayOn) },
+        )
+        PlayerControlChip(
+            label = PLAYBACK_SPEED_LABELS[speedIdx],
+            selected = speedIdx != 0,
+            onClick = {
+                speedIdx = (speedIdx + 1) % PLAYBACK_SPEEDS.size
+                SongPlayer.setPlaybackSpeed(PLAYBACK_SPEEDS[speedIdx])
+            },
+        )
+        if (eqIntent != null) {
+            PlayerControlChip(
+                label = "Equalizer",
+                selected = false,
+                onClick = { runCatching { context.startActivity(eqIntent) } },
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlayerControlChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (selected) Color(0xFF1DB954) else Color(0xFF2A2A2A))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) { onClick() }
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = if (selected) Color.Black else Color.White,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
+/** Intent for the system equalizer panel, or null when the device has none
+ *  (no audio session yet, or no activity handles the panel). */
+private fun equalizerIntent(context: Context): Intent? {
+    val sessionId = SongPlayer.exoPlayer?.audioSessionId?.takeIf { it != 0 } ?: return null
+    val intent = Intent(android.media.audiofx.AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).apply {
+        putExtra(android.media.audiofx.AudioEffect.EXTRA_AUDIO_SESSION, sessionId)
+        putExtra(android.media.audiofx.AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)
+        putExtra(android.media.audiofx.AudioEffect.EXTRA_CONTENT_TYPE, android.media.audiofx.AudioEffect.CONTENT_TYPE_MUSIC)
+    }
+    @Suppress("DEPRECATION")
+    return if (intent.resolveActivity(context.packageManager) != null) intent else null
 }
 
 /** The current audio output route name for the Connect indicator (BT name if

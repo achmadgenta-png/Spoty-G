@@ -1,7 +1,12 @@
 package com.music.spotui.ui.screens
 
+import android.widget.Toast
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,16 +34,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -69,11 +78,14 @@ import com.bumptech.glide.integration.compose.GlideImage
 import com.music.spotui.data.api.Api
 import com.music.spotui.data.api.Response
 import com.music.spotui.data.api.SpotifySession
+import com.music.spotui.data.api.SpotifySync
 import com.music.spotui.data.entity.AccountModel
 import com.music.spotui.R
 import com.music.spotui.data.entity.LibraryEntry
+import com.music.spotui.data.preferences.getPinnedLibraryIds
 import com.music.spotui.data.preferences.isLibraryGridView
 import com.music.spotui.data.preferences.setLibraryGridView
+import com.music.spotui.data.preferences.setLibraryPinned
 import com.music.spotui.ui.components.Loader
 import com.music.spotui.ui.components.Snackbar
 import com.music.spotui.ui.navigation.Routes
@@ -97,12 +109,73 @@ fun LibraryScreen(navController: NavController) {
     var gridView by remember { mutableStateOf(isLibraryGridView(context)) }
     var searchActive by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
+    // Filter chips, sort order and pins — all of them really change the lists
+    // below (see the Success branch). Pins persist in SharedPreferences.
+    var filter by remember { mutableStateOf(LibraryFilter.ALL) }
+    var sort by remember { mutableStateOf(LibrarySort.DEFAULT) }
+    var pinnedIds by remember { mutableStateOf(getPinnedLibraryIds(context)) }
+    var showCreatePlaylist by remember { mutableStateOf(false) }
+    var newPlaylistName by remember { mutableStateOf("") }
+    var creatingPlaylist by remember { mutableStateOf(false) }
+
+    fun togglePin(id: String) {
+        val pinned = id !in pinnedIds
+        setLibraryPinned(context, id, pinned)
+        pinnedIds = getPinnedLibraryIds(context)
+        Toast.makeText(context, if (pinned) "Pinned to top" else "Unpinned", Toast.LENGTH_SHORT).show()
+    }
 
     if (showAccount) {
         AccountSheet(
             account = (account as? Response.Success)?.data ?: AccountModel(),
             navController = navController,
             onDismiss = { showAccount = false },
+        )
+    }
+
+    if (showCreatePlaylist) {
+        AlertDialog(
+            onDismissRequest = { if (!creatingPlaylist) showCreatePlaylist = false },
+            title = { Text("Create playlist", color = Color.White) },
+            text = {
+                OutlinedTextField(
+                    value = newPlaylistName,
+                    onValueChange = { newPlaylistName = it },
+                    singleLine = true,
+                    label = { Text("Playlist name") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = newPlaylistName.isNotBlank() && !creatingPlaylist,
+                    onClick = {
+                        creatingPlaylist = true
+                        val name = newPlaylistName.trim()
+                        // A real Spotify playlist (empty), via the same
+                        // SpotifySync path the "New playlist" sheet uses.
+                        SpotifySync.createPlaylistWithTrack(context, name, "") { ok ->
+                            // onDone runs on an IO thread — UI work goes to main.
+                            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                creatingPlaylist = false
+                                if (ok) {
+                                    Api.HomeCache.clear()
+                                    libraryViewModel.load()
+                                    showCreatePlaylist = false
+                                    newPlaylistName = ""
+                                    Toast.makeText(context, "Playlist \"$name\" created", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    Toast.makeText(context, "Couldn't create playlist — check your connection", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    },
+                ) { Text(if (creatingPlaylist) "Creating…" else "Create", color = Color(0xFF1DB954)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreatePlaylist = false }) { Text("Cancel", color = Color.White) }
+            },
+            containerColor = Color(0xFF1A1A1A),
         )
     }
 
@@ -126,6 +199,18 @@ fun LibraryScreen(navController: NavController) {
                 color = Color.White,
                 fontSize = 22.sp,
                 modifier = Modifier.weight(1f),
+            )
+            Icon(
+                imageVector = Icons.Default.Add,
+                contentDescription = "Create playlist",
+                tint = Color.White,
+                modifier = Modifier
+                    .padding(end = 14.dp)
+                    .size(24.dp)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) { showCreatePlaylist = true },
             )
             Icon(
                 imageVector = Icons.Default.Search,
@@ -183,6 +268,25 @@ fun LibraryScreen(navController: NavController) {
             )
         }
 
+        // Filter + sort chips. Sort is by name only: LibraryEntry carries no
+        // added-at / last-played timestamp, so "recently added" / "last played"
+        // orders can't be derived from the data that exists.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(16.dp, 2.dp, 16.dp, 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            LibraryChip("All", filter == LibraryFilter.ALL) { filter = LibraryFilter.ALL }
+            LibraryChip("Playlists", filter == LibraryFilter.PLAYLISTS) { filter = LibraryFilter.PLAYLISTS }
+            LibraryChip("Albums", filter == LibraryFilter.ALBUMS) { filter = LibraryFilter.ALBUMS }
+            LibraryChip("Artists", filter == LibraryFilter.ARTISTS) { filter = LibraryFilter.ARTISTS }
+            LibraryChip("A–Z", sort == LibrarySort.NAME_ASC) { sort = LibrarySort.NAME_ASC }
+            LibraryChip("Z–A", sort == LibrarySort.NAME_DESC) { sort = LibrarySort.NAME_DESC }
+            LibraryChip("Default", sort == LibrarySort.DEFAULT) { sort = LibrarySort.DEFAULT }
+        }
+
         AnimatedVisibility(visible = searchActive) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -230,15 +334,39 @@ fun LibraryScreen(navController: NavController) {
             is Response.Loading -> LibrarySkeleton(PaddingValues(0.dp))
             is Response.Success -> {
                 val allEntries = (entries as Response.Success).data
-                val filteredEntries = if (searchQuery.isBlank()) allEntries
+                val searchedEntries = if (searchQuery.isBlank()) allEntries
                     else allEntries.filter {
                         it.name.contains(searchQuery, ignoreCase = true) ||
                         it.subtitle.contains(searchQuery, ignoreCase = true)
                     }
-                val filteredArtists = if (searchQuery.isBlank()) followedArtists
+                val searchedArtists = if (searchQuery.isBlank()) followedArtists
                     else followedArtists.filter { it.name.contains(searchQuery, ignoreCase = true) }
-                if (gridView) LibraryGridScreen(PaddingValues(0.dp), filteredEntries, filteredArtists, navController)
-                else SumUpLibraryScreen(PaddingValues(0.dp), filteredEntries, filteredArtists, navController)
+                // Type filter: Artists shows only the followed-artists section.
+                val typeFilteredEntries = when (filter) {
+                    LibraryFilter.PLAYLISTS -> searchedEntries.filter { it.isPlaylist }
+                    LibraryFilter.ALBUMS -> searchedEntries.filter { !it.isPlaylist }
+                    LibraryFilter.ARTISTS -> emptyList()
+                    LibraryFilter.ALL -> searchedEntries
+                }
+                val typeFilteredArtists = when (filter) {
+                    LibraryFilter.PLAYLISTS, LibraryFilter.ALBUMS -> emptyList()
+                    else -> searchedArtists
+                }
+                // Name sort, with pinned entries kept on top (stable sort, so
+                // the chosen order is preserved inside each group).
+                val nameSortedEntries = when (sort) {
+                    LibrarySort.NAME_ASC -> typeFilteredEntries.sortedBy { it.name.lowercase() }
+                    LibrarySort.NAME_DESC -> typeFilteredEntries.sortedByDescending { it.name.lowercase() }
+                    LibrarySort.DEFAULT -> typeFilteredEntries
+                }
+                val sortedEntries = nameSortedEntries.sortedByDescending { it.spotifyId in pinnedIds }
+                val sortedArtists = when (sort) {
+                    LibrarySort.NAME_ASC -> typeFilteredArtists.sortedBy { it.name.lowercase() }
+                    LibrarySort.NAME_DESC -> typeFilteredArtists.sortedByDescending { it.name.lowercase() }
+                    LibrarySort.DEFAULT -> typeFilteredArtists
+                }
+                if (gridView) LibraryGridScreen(PaddingValues(0.dp), sortedEntries, sortedArtists, navController, pinnedIds, ::togglePin)
+                else SumUpLibraryScreen(PaddingValues(0.dp), sortedEntries, sortedArtists, navController, pinnedIds, ::togglePin)
             }
             else -> Box(modifier = Modifier.padding(20.dp, 100.dp)) { Snackbar(showMessage = "Couldn't load your library") }
         }
@@ -256,13 +384,15 @@ private fun AccountAvatar(url: String, size: androidx.compose.ui.unit.Dp) {
     )
 }
 
-@OptIn(ExperimentalGlideComposeApi::class)
+@OptIn(ExperimentalGlideComposeApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun SumUpLibraryScreen(
     padding: PaddingValues,
     entries: List<LibraryEntry>,
     followedArtists: List<com.music.spotui.data.entity.ArtistsModel>,
-    navController: NavController
+    navController: NavController,
+    pinnedIds: Set<String> = emptySet(),
+    onTogglePin: (String) -> Unit = {},
 ) {
     if (entries.isEmpty() && followedArtists.isEmpty()) {
         Box(modifier = Modifier.padding(20.dp, 40.dp)) { Snackbar(showMessage = "Library is Empty") }
@@ -341,10 +471,11 @@ fun SumUpLibraryScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(20.dp, 6.dp)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) { openLibraryEntry(entry, navController) }
+                    // Long-press pins/unpins the entry to the top of the list.
+                    .combinedClickable(
+                        onClick = { openLibraryEntry(entry, navController) },
+                        onLongClick = { onTogglePin(entry.spotifyId) },
+                    )
             ) {
                 GlideImage(
                     modifier = Modifier
@@ -357,6 +488,9 @@ fun SumUpLibraryScreen(
                 Column(modifier = Modifier.padding(start = 12.dp)) {
                     Text(text = entry.name, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(text = entry.subtitle, color = Color.Gray, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (entry.spotifyId in pinnedIds) {
+                        Text(text = "PINNED", color = Color(0xFF1DB954), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }
@@ -407,18 +541,46 @@ private fun openLibraryEntry(entry: LibraryEntry, navController: NavController) 
     else navController.navigate(albumRoute(entry.name, entry.artists))
 }
 
+private enum class LibraryFilter { ALL, PLAYLISTS, ALBUMS, ARTISTS }
+private enum class LibrarySort { DEFAULT, NAME_ASC, NAME_DESC }
+
+/** Pill chip for the library filter/sort row. */
+@Composable
+private fun LibraryChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (selected) Color.White else Color(0xFF2A2A2A))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) { onClick() }
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = if (selected) Color.Black else Color.White,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+        )
+    }
+}
+
 /**
  * Grid layout of the same library content: 3 columns of square covers with the
  * title/subtitle underneath, like Spotify's "Grid" library view. Followed
  * artists render as circles under their own full-width header.
  */
-@OptIn(ExperimentalGlideComposeApi::class)
+@OptIn(ExperimentalGlideComposeApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun LibraryGridScreen(
     padding: PaddingValues,
     entries: List<LibraryEntry>,
     followedArtists: List<com.music.spotui.data.entity.ArtistsModel>,
-    navController: NavController
+    navController: NavController,
+    pinnedIds: Set<String> = emptySet(),
+    onTogglePin: (String) -> Unit = {},
 ) {
     if (entries.isEmpty() && followedArtists.isEmpty()) {
         Box(modifier = Modifier.padding(20.dp, 40.dp)) { Snackbar(showMessage = "Library is Empty") }
@@ -487,10 +649,10 @@ fun LibraryGridScreen(
         }
         items(entries) { entry ->
             Column(
-                modifier = Modifier.clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) { openLibraryEntry(entry, navController) }
+                modifier = Modifier.combinedClickable(
+                    onClick = { openLibraryEntry(entry, navController) },
+                    onLongClick = { onTogglePin(entry.spotifyId) },
+                )
             ) {
                 GlideImage(
                     modifier = Modifier
@@ -504,6 +666,9 @@ fun LibraryGridScreen(
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(text = entry.name, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(text = entry.subtitle, color = Color.Gray, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (entry.spotifyId in pinnedIds) {
+                    Text(text = "PINNED", color = Color(0xFF1DB954), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                }
             }
         }
         if (followedArtists.isNotEmpty()) {
@@ -604,7 +769,10 @@ private fun AccountSheet(
             }
             HorizontalDivider(color = Color(0xFF2A2A2A))
 
-            AccountRow("Account") { onDismiss() }
+            AccountRow("Account") {
+                onDismiss()
+                navController.navigate(Routes.Profile.route)
+            }
             AccountRow("Listening history") {
                 onDismiss()
                 navController.navigate(Routes.History.route)

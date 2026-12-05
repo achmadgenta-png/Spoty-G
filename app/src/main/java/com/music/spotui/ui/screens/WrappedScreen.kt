@@ -287,6 +287,8 @@ private fun Story(s: WrappedStats, playerViewModel: PlayerViewModel, onClose: ()
         TopBar(track.takeIf { !muted }, muted, onBack = onClose, onMute = { muted = !muted })
         BottomBar(
             progress = progress.value,
+            index = index,
+            total = cards.size,
             shareable = card.shareable,
             onNext = { go(index + 1) },
             onShare = { scope.launch { shareStory(view, context) } },
@@ -391,6 +393,23 @@ private fun buildCards(s: WrappedStats, playerViewModel: PlayerViewModel, contex
         })
     }
 
+    // Time Machine: the era your ears spent the year in (from the listening-age
+    // card's own data — median release year of your top tracks).
+    if (age != null && s.listeningEra != null) {
+        add(Card(Backdrop.WARP, track = s.tracks.getOrNull(1), shareable = true, ms = 7_000) {
+            Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                Body("Time Machine", Lavender, bold = true)
+                Headline("Back to the ${s.listeningEra}", Lavender, size = 30.sp)
+                Spacer(Modifier.height(16.dp))
+                Body(
+                    "Your listening age is $age, so the music you played most came out " +
+                        "in the ${s.listeningEra} — your ears spent the year time-travelling.",
+                    Lavender,
+                )
+            }
+        })
+    }
+
     // Genres.
     if (s.topGenres.isNotEmpty()) {
         add(Card(Backdrop.SWIRL, ms = 3_800) {
@@ -423,6 +442,32 @@ private fun buildCards(s: WrappedStats, playerViewModel: PlayerViewModel, contex
                 Appear { GlowHeart(Modifier.size(200.dp)) }
                 Spacer(Modifier.height(28.dp))
                 Appear(delayMs = 700) { Body(status.text, Lavender) }
+            }
+        })
+    }
+
+    // Audio Twin — ESTIMATED only. Spotify's API exposes no real listener twin,
+    // so this is an honest approximation from the user's own top genre + top
+    // artist: no city, age, zodiac or real person is claimed anywhere.
+    if (s.topGenres.isNotEmpty() && s.artists.isNotEmpty()) {
+        val twinGenre = s.topGenres.first()
+        val twinArtist = s.artists.first()
+        add(Card(Backdrop.GLOW_GREEN, track = s.tracks.firstOrNull { t -> t.artists.any { it.id == twinArtist.id } }, shareable = true, ms = 7_500) {
+            Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                Body("Audio Twin (estimated)", Lime, bold = true)
+                Headline("Your taste twin", Lime, size = 30.sp)
+                Spacer(Modifier.height(16.dp))
+                Body(
+                    "Not a real listener — an estimate from your own taste. " +
+                        "Your twin would be the person who also can't stop playing " +
+                        "$twinGenre and ${twinArtist.name}.",
+                    Lime,
+                )
+                Spacer(Modifier.height(16.dp))
+                Appear(delayMs = 700) {
+                    Body("Top genre: $twinGenre", Lime, bold = true)
+                    Body("Top artist: ${twinArtist.name}", Lime, bold = true)
+                }
             }
         })
     }
@@ -472,6 +517,53 @@ private fun buildCards(s: WrappedStats, playerViewModel: PlayerViewModel, contex
         add(Card(Backdrop.SWIRL, track = topTrack, shareable = true, ms = 7_000) {
             RankedList("Your top songs", Salmon, s.tracks.take(5).map { Triple(it.name, it.artists.joinToString { a -> a.name }, it.album?.images?.lastOrNull()?.url) })
         })
+        // Listening Receipt: your top tracks as a receipt (rank, plays from the
+        // local log when Spoty G counted them).
+        add(Card(Backdrop.SWIRL, track = topTrack, shareable = true, ms = 7_500) {
+            Column(Modifier.align(Alignment.Center).fillMaxWidth()) {
+                Headline("Your listening receipt", Salmon, Modifier.fillMaxWidth(), 22.sp)
+                Spacer(Modifier.height(4.dp))
+                Body("No returns. All plays final.", Salmon)
+                Spacer(Modifier.height(16.dp))
+                s.tracks.take(5).forEachIndexed { i, t ->
+                    val plays = local?.song(t.name, t.artists.firstOrNull()?.name.orEmpty())?.plays
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 6.dp)) {
+                        Text("#${i + 1}", color = Color.White, fontFamily = SpotifyMix, fontSize = 15.sp, modifier = Modifier.width(30.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(t.name, color = Salmon, fontFamily = SpotifyMixTitle, fontWeight = FontWeight.Black, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(t.artists.joinToString { it.name }, color = Salmon.copy(alpha = 0.85f), fontFamily = SpotifyMix, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (plays != null) Text("${plays}x", color = Salmon, fontFamily = SpotifyMix, fontSize = 14.sp)
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Body(
+                    if (s.minutes > 0) "${s.trackTotal} songs • ${"%,d".format(s.minutes)} minutes"
+                    else "${s.trackTotal} songs in your top list",
+                    Salmon,
+                )
+            }
+        })
+        // Top Albums: derived from the top tracks themselves (most top tracks
+        // from the same album first) — no separate album chart exists in the API.
+        val topAlbums = s.tracks.filter { it.album?.name?.isNotBlank() == true }
+            .groupBy { it.album?.name.orEmpty() }
+            .entries.sortedByDescending { it.value.size }.take(5)
+        if (topAlbums.isNotEmpty()) {
+            add(Card(Backdrop.SWIRL, track = topTrack, shareable = true, ms = 7_000) {
+                RankedList(
+                    "Your top albums",
+                    Salmon,
+                    topAlbums.map { (name, ts) ->
+                        Triple(
+                            name,
+                            ts.first().artists.joinToString { it.name },
+                            ts.first().album?.images?.lastOrNull()?.url,
+                        )
+                    },
+                )
+            })
+        }
         add(Card(Backdrop.SWIRL, track = topTrack, ms = 0) {
             TopSongsPlaylist(s, onPlay = { playAll(s.tracks, playerViewModel, context) })
         })
@@ -532,7 +624,7 @@ private fun buildCards(s: WrappedStats, playerViewModel: PlayerViewModel, contex
                         Headline("Your top artist", Lavender, size = 28.sp)
                         val plays = local?.artistPlays?.entries?.firstOrNull { it.key.equals(a.name, true) }?.value
                         Body(
-                            if (plays != null) "You played them $plays ${if (plays == 1) "time" else "times"} in Spotui this year."
+                            if (plays != null) "You played them $plays ${if (plays == 1) "time" else "times"} in Spoty G this year."
                             else "${s.topArtistTrackCount} of your top songs are theirs.",
                             Lavender,
                         )
@@ -633,10 +725,21 @@ private fun BoxScope.TopBar(track: SpotifyTrack?, muted: Boolean, onBack: () -> 
 }
 
 @Composable
-private fun BoxScope.BottomBar(progress: Float, shareable: Boolean, onNext: () -> Unit, onShare: () -> Unit) {
+private fun BoxScope.BottomBar(progress: Float, index: Int, total: Int, shareable: Boolean, onNext: () -> Unit, onShare: () -> Unit) {
     Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().safeDrawingPadding().padding(horizontal = 16.dp, vertical = 12.dp)) {
-        Box(Modifier.fillMaxWidth().height(3.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.25f))) {
-            Box(Modifier.fillMaxWidth(progress).fillMaxHeight().background(Color.White))
+        // One segment per slide (like a story tray): past slides full, the
+        // current one filling with its auto-advance progress, the rest dim.
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            repeat(total.coerceAtLeast(1)) { i ->
+                val fill = when {
+                    i < index -> 1f
+                    i == index -> progress.coerceIn(0f, 1f)
+                    else -> 0f
+                }
+                Box(Modifier.weight(1f).height(3.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.25f))) {
+                    if (fill > 0f) Box(Modifier.fillMaxWidth(fill).fillMaxHeight().background(Color.White))
+                }
+            }
         }
         Spacer(Modifier.height(12.dp))
         Box(Modifier.fillMaxWidth().height(52.dp)) {
@@ -1044,7 +1147,7 @@ private fun BoxScope.SummaryCard(s: WrappedStats) {
                 s.topGenres.firstOrNull()?.let { SummaryStat("Top Genre", it, Modifier.weight(1f)) }
             }
             Spacer(Modifier.height(14.dp))
-            Text("SPOTUI WRAPPED ${s.year}", color = Salmon, fontFamily = SpotifyMixTitle, fontWeight = FontWeight.Black, fontSize = 12.sp, modifier = Modifier.align(Alignment.End))
+            Text("SPOTY G WRAPPED ${s.year}", color = Salmon, fontFamily = SpotifyMixTitle, fontWeight = FontWeight.Black, fontSize = 12.sp, modifier = Modifier.align(Alignment.End))
         }
     }
 }

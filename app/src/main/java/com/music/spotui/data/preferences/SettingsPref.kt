@@ -5,8 +5,10 @@ import android.net.ConnectivityManager
 import com.metrolist.music.constants.AudioQuality
 
 /**
- * User-facing audio quality tiers (Spotify-style). Each maps to the YouTube format
- * selector ([AudioQuality]) and whether to attempt a lossless FLAC source first.
+ * User-facing audio quality tiers (Spotify-style). Only two choices: Auto High
+ * (best compressed quality) or FLAC (lossless first, High when FLAC misses).
+ * Each maps to the YouTube format selector ([AudioQuality]) and whether to
+ * attempt a lossless FLAC source first.
  */
 enum class StreamQuality(
     val label: String,
@@ -14,10 +16,8 @@ enum class StreamQuality(
     val audioQuality: AudioQuality,
     val lossless: Boolean,
 ) {
-    LOW("Low", "Data saver — smallest size", AudioQuality.LOW, false),
-    NORMAL("Normal", "Balanced for the network", AudioQuality.AUTO, false),
-    HIGH("High", "Best compressed quality", AudioQuality.HIGH, false),
-    LOSSLESS("Lossless", "FLAC when available, else High", AudioQuality.HIGH, true),
+    AUTO_HIGH("Auto High", "Best compressed quality, automatically", AudioQuality.HIGH, false),
+    FLAC("FLAC", "Lossless FLAC when available, else High", AudioQuality.HIGH, true),
 }
 
 private const val PREF = "settings_prefs"
@@ -40,19 +40,28 @@ const val CROSSFADE_DEFAULT_MS = 6000
 
 private fun prefs(c: Context) = c.getSharedPreferences(PREF, Context.MODE_PRIVATE)
 
-private fun readQ(c: Context, key: String, def: StreamQuality): StreamQuality =
-    runCatching { StreamQuality.valueOf(prefs(c).getString(key, def.name)!!) }.getOrDefault(def)
+private fun readQ(c: Context, key: String, def: StreamQuality): StreamQuality {
+    val stored = prefs(c).getString(key, def.name)!!
+    // 1.7.2 migration: the old Low / Normal / High / Lossless tiers were replaced
+    // by Auto High / FLAC. Old picks map without forcing a re-pick: anything
+    // compressed becomes Auto High, old Lossless becomes FLAC.
+    return when (stored) {
+        "LOW", "NORMAL", "HIGH" -> StreamQuality.AUTO_HIGH
+        "LOSSLESS" -> StreamQuality.FLAC
+        else -> runCatching { StreamQuality.valueOf(stored) }.getOrDefault(def)
+    }
+}
 
 private fun writeQ(c: Context, key: String, q: StreamQuality) =
     prefs(c).edit().putString(key, q.name).apply()
 
-fun getWifiQuality(c: Context): StreamQuality = readQ(c, KEY_WIFI_Q, StreamQuality.HIGH)
+fun getWifiQuality(c: Context): StreamQuality = readQ(c, KEY_WIFI_Q, StreamQuality.AUTO_HIGH)
 fun setWifiQuality(c: Context, q: StreamQuality) = writeQ(c, KEY_WIFI_Q, q)
 
-fun getCellularQuality(c: Context): StreamQuality = readQ(c, KEY_CELL_Q, StreamQuality.NORMAL)
+fun getCellularQuality(c: Context): StreamQuality = readQ(c, KEY_CELL_Q, StreamQuality.AUTO_HIGH)
 fun setCellularQuality(c: Context, q: StreamQuality) = writeQ(c, KEY_CELL_Q, q)
 
-fun getDownloadQuality(c: Context): StreamQuality = readQ(c, KEY_DL_Q, StreamQuality.LOSSLESS)
+fun getDownloadQuality(c: Context): StreamQuality = readQ(c, KEY_DL_Q, StreamQuality.FLAC)
 fun setDownloadQuality(c: Context, q: StreamQuality) = writeQ(c, KEY_DL_Q, q)
 
 /** Library layout: false = rows (default), true = Spotify-style 3-column grid. */

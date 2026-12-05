@@ -6,7 +6,6 @@ import kotlinx.coroutines.launch
 import android.os.Build
 import android.util.Log
 import androidx.annotation.RequiresApi
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -23,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.rememberScrollState
@@ -31,9 +31,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -46,10 +50,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -175,14 +179,18 @@ fun HomeFeedContent(navController: NavController, feed: HomeFeedModel) {
     }
 }
 
-/** Spotify-style top row: profile avatar on the left (opens Settings, like the
- *  official app's profile drawer), then the filter pills — one single row. */
-@OptIn(ExperimentalGlideComposeApi::class)
+/** Spotify-style top row: profile avatar on the left (opens the profile menu,
+ *  like the official app's profile drawer), then the filter pills — one single row. */
+@OptIn(ExperimentalGlideComposeApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun HomeHeaderRow(navController: NavController) {
     val context = androidx.compose.ui.platform.LocalContext.current
     androidx.compose.runtime.LaunchedEffect(Unit) {
         com.music.spotui.data.api.ProfileCache.ensure(context)
+    }
+    var showProfileMenu by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    if (showProfileMenu) {
+        ProfileMenuSheet(navController) { showProfileMenu = false }
     }
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -203,7 +211,7 @@ private fun HomeHeaderRow(navController: NavController) {
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                ) { navController.navigate(Routes.Settings.route) },
+                ) { showProfileMenu = true },
         ) {
             if (avatarUrl != null) {
                 GlideImage(
@@ -240,6 +248,123 @@ private fun HomeHeaderRow(navController: NavController) {
     }
 }
 
+/**
+ * Profile menu opened from the Home avatar (Spotify-style profile drawer as a
+ * bottom sheet, same pattern as the Library AccountSheet). Every row opens
+ * something real: History is both the stats and the recents/activity view,
+ * Settings is only reachable from here, and Invite friends shares via the
+ * system share sheet.
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalGlideComposeApi::class)
+@Composable
+private fun ProfileMenuSheet(
+    navController: NavController,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val avatarUrl = com.music.spotui.data.api.ProfileCache.imageUrl
+    val name = com.music.spotui.data.api.ProfileCache.name ?: "Spotify user"
+    val initial = name.trim().firstOrNull()?.uppercase() ?: "•"
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = Color(0xFF1A1A1A),
+    ) {
+        Column(modifier = Modifier.navigationBarsPadding()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().padding(16.dp, 4.dp, 16.dp, 16.dp)
+            ) {
+                Box(
+                    modifier = Modifier.size(56.dp).clip(CircleShape).background(Color(0xFFE8622C)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (avatarUrl != null) {
+                        GlideImage(
+                            model = avatarUrl,
+                            contentScale = ContentScale.Crop,
+                            contentDescription = "Profile picture",
+                            modifier = Modifier.size(56.dp),
+                        )
+                    } else {
+                        Text(initial, color = Color.Black, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Spacer(modifier = Modifier.width(14.dp))
+                Column {
+                    Text(name, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("Spotify account", color = Color.Gray, fontSize = 13.sp)
+                }
+            }
+            HorizontalDivider(color = Color(0xFF2A2A2A))
+
+            ProfileMenuRow("View profile") {
+                onDismiss()
+                navController.navigate(Routes.Profile.route)
+            }
+            ProfileMenuRow("Listening stats") {
+                onDismiss()
+                navController.navigate(Routes.History.route)
+            }
+            ProfileMenuRow("Recents") {
+                onDismiss()
+                navController.navigate(Routes.History.route)
+            }
+            ProfileMenuRow("Your Updates") {
+                onDismiss()
+                navController.navigate(Routes.Updates.route)
+            }
+            ProfileMenuRow("Settings and privacy") {
+                onDismiss()
+                navController.navigate(Routes.Settings.route)
+            }
+            ProfileMenuRow("Activity") {
+                onDismiss()
+                navController.navigate(Routes.History.route)
+            }
+            ProfileMenuRow("Invite friends") {
+                onDismiss()
+                val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(
+                        android.content.Intent.EXTRA_TEXT,
+                        "Listen with me on Spoty G — free music from Spotify, YouTube Music and Deezer: https://github.com/achmadgenta-png/Spoty-G/releases/latest",
+                    )
+                }
+                runCatching { context.startActivity(android.content.Intent.createChooser(send, "Invite friends")) }
+            }
+            ProfileMenuRow("Messages") {
+                onDismiss()
+                navController.navigate(Routes.Messages.route)
+            }
+            HorizontalDivider(color = Color(0xFF2A2A2A))
+            ProfileMenuRow("Log out", tint = Color(0xFFE57373)) {
+                com.music.spotui.data.api.SpotifySession.setSpDc(context, "")
+                com.music.spotui.data.api.Api.HomeCache.clear()
+                onDismiss()
+                navController.navigate(Routes.Login.route) {
+                    popUpTo(0) { inclusive = true }
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+private fun ProfileMenuRow(label: String, tint: Color = Color.White, onClick: () -> Unit) {
+    Text(
+        text = label,
+        color = tint,
+        fontSize = 15.sp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onClick() }
+            .padding(20.dp, 16.dp)
+    )
+}
+
 @Composable
 private fun HomePill(label: String, selected: Boolean = false, onClick: () -> Unit) {
     Box(
@@ -254,7 +379,7 @@ private fun HomePill(label: String, selected: Boolean = false, onClick: () -> Un
     }
 }
 
-/** "Spotui x.y" pill: checks GitHub every few hours and turns into an update link. */
+/** "Spoty G x.y" pill: checks GitHub every few hours and turns into an update link. */
 @Composable
 private fun UpdateButton() {
     val context = LocalContext.current
@@ -291,7 +416,7 @@ private fun UpdateButton() {
             .padding(horizontal = 14.dp, vertical = 8.dp),
     ) {
         Text(
-            text = if (found != null) "Update ${found.version}" else "Spotui $current",
+            text = if (found != null) "Update ${found.version}" else "Spoty G $current",
             color = if (found != null) Color.Black else Color.White,
             fontSize = 13.sp,
             fontWeight = FontWeight.Bold,
@@ -428,7 +553,6 @@ fun SumUpHomeScreen(navController : NavController, albums: List<AlbumsModel>, ar
             HomePlaylistGrid(navController, albums)
             HomeAlbums(album = albums, navController)
         }
-        //HomeRecentlyPlayed(navController, albums = listOf("karan aujla", "diljit", "fudfu", "frref", "frrf"))
         if (artists.isNotEmpty()) {
             HomeArtists(artists = artists, navController)
         }
@@ -615,49 +739,6 @@ fun HomeAlbums(
                         textAlign = TextAlign.Center,
                         text = reversedAlbum[album].artists,
                         color = Color.LightGray)
-                }
-
-            }
-        }
-    }
-}
-
-@Composable
-fun HomeRecentlyPlayed(
-    navController: NavController,
-    albums : List<String>
-) {
-    Text(modifier = Modifier
-        .padding(20.dp, 10.dp, 0.dp, 0.dp),
-        text = "Recently Played",
-        color = Color.White,
-        fontSize = 23.sp,
-        fontWeight = FontWeight.Bold)
-    LazyRow(modifier = Modifier.padding(6.dp)){
-        items(albums.size){
-            Box(modifier = Modifier
-                .padding(10.dp)
-                .width(130.dp)
-                .height(140.dp)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) {
-                    navController.navigate(Routes.Player.route)
-                }
-            ){
-                Column(horizontalAlignment = Alignment.Start) {
-                    Image(modifier = Modifier
-                        .size(120.dp)
-                        .background(Color.Green),
-                        contentScale = ContentScale.Crop,
-                        painter = painterResource(id = R.drawable.album),
-                        contentDescription = "Albums")
-                    Text(modifier = Modifier.padding(2.dp),
-                        text = "Album name",
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp)
                 }
 
             }

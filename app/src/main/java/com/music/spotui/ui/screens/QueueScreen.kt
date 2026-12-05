@@ -24,15 +24,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
-import androidx.compose.material3.Text
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -78,6 +81,8 @@ fun QueueScreen(navController: NavController) {
     // Drag-to-reorder state: which upcoming row is dragged and its live offset.
     var draggingId by remember { mutableIntStateOf(-1) }
     var dragOffset by remember { mutableFloatStateOf(0f) }
+    // "Clear queue" confirmation (same AlertDialog pattern as the rest of the app).
+    var showClearConfirm by remember { mutableStateOf(false) }
     val rowHeightPx = with(LocalDensity.current) { 64.dp.toPx() }
 
     Column(
@@ -105,6 +110,36 @@ fun QueueScreen(navController: NavController) {
             )
             Spacer(modifier = Modifier.width(12.dp))
             Text("Queue", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Spacer(modifier = Modifier.weight(1f))
+            // Clear queue: drops every upcoming track, keeps the one playing.
+            if (upcoming.isNotEmpty()) {
+                TextButton(onClick = { showClearConfirm = true }) {
+                    Text("Clear", color = Color(0xFFE57373), fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        if (showClearConfirm) {
+            AlertDialog(
+                onDismissRequest = { showClearConfirm = false },
+                title = { Text("Clear queue?", color = Color.White) },
+                text = {
+                    Text(
+                        "Removes all upcoming tracks. The current track keeps playing.",
+                        color = Color.White,
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        playerViewModel.clearUpcoming()
+                        showClearConfirm = false
+                    }) { Text("Clear", color = Color(0xFFE57373)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showClearConfirm = false }) { Text("Cancel", color = Color.White) }
+                },
+                containerColor = Color(0xFF1A1A1A),
+            )
         }
 
         LazyColumn(
@@ -122,7 +157,7 @@ fun QueueScreen(navController: NavController) {
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(16.dp, 12.dp, 16.dp, 6.dp)
                     )
-                    QueueRow(song = it, highlight = true, onClick = {}, isDragging = false, dragOffsetY = 0f)
+                    QueueRow(song = it, highlight = true, onClick = null, isDragging = false, dragOffsetY = 0f)
                 }
             }
             if (upcoming.isNotEmpty()) {
@@ -197,13 +232,16 @@ fun QueueScreen(navController: NavController) {
 private fun QueueRow(
     song: com.music.spotui.data.entity.SongsModel,
     highlight: Boolean,
-    onClick: () -> Unit,
+    // Null for the "Now playing" row: it is already playing, so it is not
+    // tappable (a dead onClick = {} used to sit here).
+    onClick: (() -> Unit)?,
     isDragging: Boolean = false,
     dragOffsetY: Float = 0f,
     onDragStart: () -> Unit = {},
     onDragEnd: () -> Unit = {},
     onDragDelta: (Float) -> Unit = {},
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Start,
@@ -211,10 +249,12 @@ private fun QueueRow(
             .fillMaxWidth()
             .graphicsLayer { translationY = dragOffsetY }
             .background(Color(if (isDragging) 0xFF1E1E24 else 0xFF121212))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-            ) { onClick() }
+            .then(
+                if (onClick != null) Modifier.clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                ) { onClick() } else Modifier
+            )
             .padding(16.dp, 8.dp)
     ) {
         GlideImage(

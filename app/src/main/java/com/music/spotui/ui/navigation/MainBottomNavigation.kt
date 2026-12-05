@@ -50,7 +50,9 @@ fun MainBottomNavigation(navController: NavHostController, bottomBarState: Mutab
     val navItems = listOf(
         Routes.Home,
         Routes.Search,
-        Routes.Library
+        Routes.Library,
+        Routes.Premium,
+        Routes.Create
     )
     AnimatedVisibility(
         visible = bottomBarState.value,
@@ -88,7 +90,7 @@ fun MainBottomNavigation(navController: NavHostController, bottomBarState: Mutab
                     NavigationBar(
                         modifier = Modifier
                             .offset(y = 10.dp)
-                            .padding(30.dp, 0.dp)
+                            .padding(8.dp, 0.dp)
                             .fillMaxWidth(),
                         containerColor = Color.Transparent,
                         windowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0)
@@ -108,12 +110,13 @@ fun MainBottomNavigation(navController: NavHostController, bottomBarState: Mutab
                                 },
                                 label = {
                                     if (currentRoute == item.route) {
-                                        Text(color = Color.White, text = item.label, fontSize = 11.sp)
+                                        Text(color = Color.White, text = item.label, fontSize = 10.sp, maxLines = 1)
                                     } else {
                                         Text(
                                             color = Color.Gray,
                                             text = item.label,
-                                            fontSize = 11.sp
+                                            fontSize = 10.sp,
+                                            maxLines = 1
                                         )
                                     }
                                 },

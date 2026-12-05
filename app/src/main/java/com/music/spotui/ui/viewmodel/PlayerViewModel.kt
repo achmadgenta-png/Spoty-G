@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.music.spotui.data.api.Response
@@ -100,9 +101,48 @@ class PlayerViewModel @Inject constructor(private val currentSongState: CurrentS
     // ── Autoplay radio (Spotify recommendations) ──
     // When the queue nears its end, fetch Spotify-recommended tracks seeded by what's
     // playing and append them, so music keeps going like Spotify's autoplay instead of
-    // looping the same list. On by default; can be turned off via [autoplayRadioEnabled].
-    var autoplayRadioEnabled = true
+    // looping the same list. On by default; exposed as state so the Player can
+    // show a real on/off toggle for it ([setAutoplayEnabled]).
+    var autoplayRadioEnabled by mutableStateOf(true)
     @Volatile private var radioLoading = false
+
+    fun setAutoplayEnabled(enabled: Boolean) {
+        autoplayRadioEnabled = enabled
+    }
+
+    // ── Smart Shuffle ──
+    // Like shuffle, but the upcoming tracks you have NOT played yet (absent from
+    // the local listening history) come first, shuffled among themselves, then
+    // the ones you have played, shuffled. Turning it off restores the
+    // pre-shuffle order (via updateShuffleState(false)).
+    var smartShuffleEnabled by mutableStateOf(false)
+        private set
+
+    fun setSmartShuffle(enabled: Boolean, context: Context) {
+        if (enabled == smartShuffleEnabled) return
+        smartShuffleEnabled = enabled
+        if (enabled) {
+            if (!shuffleState.value) updateShuffleState(true)
+            val q = currentSongState.queue.value
+            val curIdx = q.indexOfFirst { it.id == currentSongId.value }
+            if (curIdx < 0) return
+            val played = com.music.spotui.data.preferences.getListeningHistory(context)
+                .map { it.songId }.toSet()
+            val head = q.take(curIdx + 1)
+            val tail = q.drop(curIdx + 1)
+            val (unplayed, alreadyPlayed) = tail.partition { it.id !in played }
+            currentSongState.updateQueue(head + unplayed.shuffled() + alreadyPlayed.shuffled())
+        } else {
+            updateShuffleState(false)
+        }
+    }
+
+    /** Remove every upcoming track, keeping only the one currently playing. */
+    fun clearUpcoming() {
+        val q = currentSongState.queue.value
+        val cur = q.firstOrNull { it.id == currentSongId.value } ?: return
+        currentSongState.updateQueue(listOf(cur))
+    }
 
     private fun maybeExtendRadio(queueSongs: List<SongsModel>, cur: Int) {
         if (!autoplayRadioEnabled || radioLoading) return

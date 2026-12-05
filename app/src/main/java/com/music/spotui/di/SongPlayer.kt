@@ -298,6 +298,76 @@ object SongPlayer {
         }
     }
 
+    /**
+     * "Try another source": re-resolve [song] through a DIFFERENT engine than the
+     * one currently playing it, and switch to the new stream at the same position.
+     * Deezer first when it wasn't the current source (and a Deezer account is
+     * signed in), otherwise a fresh YouTube resolve that skips the remembered
+     * video match — so this never just replays the same failed stream. Calls
+     * [onDone] on the main thread with true when a new stream started; false
+     * means every other source failed too (the current stream is left alone,
+     * the caller shows an honest toast instead of crashing or skipping).
+     */
+    fun tryAlternateSource(song: String, context: Context, onDone: (Boolean) -> Unit) {
+        val appContext = context.applicationContext
+        scope.launch {
+            suspend fun done(ok: Boolean) = withContext(Dispatchers.Main) { onDone(ok) }
+            if (song.isBlank() || currentRequest != song) { done(false); return@launch }
+            val before = currentSource
+            val position = withContext(Dispatchers.Main) { player?.currentPosition ?: 0L }
+            invalidateResolvedStream(song)
+            clearSavedMatch(appContext, song)
+            val quality = com.music.spotui.data.preferences.currentStreamingQuality(appContext)
+
+            suspend fun start(url: String, mime: String?): Boolean {
+                if (currentRequest != song) return false
+                startStream(song, url, appContext, mime)
+                if (currentRequest != song) return false
+                if (position > 5_000L) withContext(Dispatchers.Main) { player?.seekTo(position) }
+                return true
+            }
+
+            // Deezer (free MP3 128 included) as the alternate when it wasn't playing.
+            if (before != "Deezer" && deezerEnabled &&
+                com.music.spotui.data.preferences.isDeezerEnabled(appContext)
+            ) {
+                val r = kotlinx.coroutines.withTimeoutOrNull(12_000) {
+                    com.music.spotui.deezer.DeezerSource.resolve(
+                        appContext,
+                        spotifyId = trackIdRegistry[song] ?: spotifyTrackIdForPlayback(song),
+                        isrc = null,
+                        searchQuery = searchTextForPlayback(song),
+                        expectedDurationSec = (durationRegistry[song] ?: 0) / 1000,
+                    )
+                }
+                if (r is com.music.spotui.deezer.DeezerSource.Result.Success) {
+                    currentSource = "Deezer"; currentQuality = r.qualityLabel
+                    streamCache[song] = r.uri
+                    sourceCache[song] = "Deezer"
+                    qualityCache[song] = r.qualityLabel
+                    if (start(r.uri, streamMimeType(r.uri, "Deezer"))) { done(true); return@launch }
+                } else {
+                    Log.d(TAG, "alternate source: deezer miss ($r) for: $song")
+                }
+            }
+            // Fresh YouTube resolve (saved video match cleared above, so this can
+            // pick a different candidate, including the video fallback).
+            val playback = resolveYtPlayback(song, quality.audioQuality, appContext, skipSavedMatch = true)
+            if (playback != null) {
+                val ytQuality = ytQualityLabel(playback)
+                currentSource = "YouTube"; currentQuality = ytQuality
+                streamCache[song] = playback.streamUrl
+                sourceCache[song] = "YouTube"
+                qualityCache[song] = ytQuality
+                if (start(playback.streamUrl, streamMimeType(playback.streamUrl, "YouTube"))) {
+                    done(true); return@launch
+                }
+            }
+            Log.w(TAG, "alternate source: no other source for: $song")
+            done(false)
+        }
+    }
+
     private suspend fun startStream(
         song: String, streamUrl: String, appContext: Context,
         mimeType: String? = streamMimeType(streamUrl), lookahead: Boolean = true,
@@ -1222,6 +1292,12 @@ object SongPlayer {
         if (prefs.getString(query, null) != videoId) prefs.edit().putString(query, videoId).apply()
     }
 
+    /** Drop the remembered YouTube video for [query] so the next resolve can pick
+     *  a different candidate ("Try another source"). */
+    private fun clearSavedMatch(ctx: Context, query: String) {
+        ctx.getSharedPreferences(MATCH_PREF, Context.MODE_PRIVATE).edit().remove(query).apply()
+    }
+
     /**
      * Find YouTube matches for [queries] (liked songs) not matched yet, so tapping one
      * goes straight to its stream. Wi-Fi only, at most [WARM_LIMIT] per launch, spaced
@@ -1251,23 +1327,27 @@ object SongPlayer {
 
     /**
      * Resolves a playable YouTube stream for [query], falling back through up to
-     * 3 ranked video candidates when one has no obtainable stream.
+     * 3 ranked video candidates when one has no obtainable stream. When
+     * [skipSavedMatch] is true the remembered video is ignored, so a retry can
+     * pick a different candidate.
      */
     internal suspend fun resolveYtPlayback(
         query: String,
         audioQuality: com.metrolist.music.constants.AudioQuality,
         appContext: Context,
+        skipSavedMatch: Boolean = false,
     ): YTPlayerUtils.PlaybackData? =
         // The PoToken/solver WebViews wait on JS callbacks with no deadline; a hung
         // WebView left playback at 0:00 forever (#95, #79) instead of failing over.
         kotlinx.coroutines.withTimeoutOrNull(45_000L) {
-            resolveYtPlaybackUnbounded(query, audioQuality, appContext)
+            resolveYtPlaybackUnbounded(query, audioQuality, appContext, skipSavedMatch)
         } ?: null.also { Log.w(TAG, "YouTube resolve failed or timed out for: ${searchTextForPlayback(query)}") }
 
     private suspend fun resolveYtPlaybackUnbounded(
         query: String,
         audioQuality: com.metrolist.music.constants.AudioQuality,
         appContext: Context,
+        skipSavedMatch: Boolean = false,
     ): YTPlayerUtils.PlaybackData? {
         val connectivityManager =
             appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -1290,7 +1370,7 @@ object SongPlayer {
             return null
         }
         // The video that played last time: skips the search and Spotify metadata lookup.
-        savedMatch(appContext, query)?.let { id -> tryIds(listOf(id))?.let { return it } }
+        if (!skipSavedMatch) savedMatch(appContext, query)?.let { id -> tryIds(listOf(id))?.let { return it } }
         tryIds(resolveVideoCandidates(query).take(3))?.let { return it }
         if (!com.music.spotui.data.preferences.isVideoFallbackEnabled(appContext)) {
             Log.w(TAG, "song candidates exhausted and video fallback disabled for: ${searchTextForPlayback(query)}")
@@ -1362,6 +1442,7 @@ object SongPlayer {
             val (p, filter) = createPlayerWithFilter(context, handleAudioFocus = true)
             player = p
             currentPlayerFilter = filter
+            p.setPlaybackSpeed(playbackSpeed)
             p.addListener(midPlayErrorListener)
             onPlayerCreated?.invoke(p)
         }
@@ -1489,6 +1570,17 @@ object SongPlayer {
         restoreQuery = query
         restorePositionMs = positionMs.coerceAtLeast(0L)
     }
+
+    // Playback speed (0.25x–2x). Kept here (not only on the player) so a speed
+    // chosen before the first play still applies when the player is created.
+    @Volatile private var playbackSpeed: Float = 1f
+
+    fun setPlaybackSpeed(rate: Float) {
+        playbackSpeed = rate.coerceIn(0.25f, 2f)
+        player?.setPlaybackSpeed(playbackSpeed)
+    }
+
+    fun getPlaybackSpeed(): Float = playbackSpeed
 
     fun play() {
         if (webPlaybackActive()) { SpotifyWebPlayer.resume(); return }

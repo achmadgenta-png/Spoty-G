@@ -10,7 +10,9 @@ sealed class Routes(
 ) {
     object Home : Routes(icon = R.drawable.ic_home_filled, label = "Home", route = "home")
     object Search : Routes(icon = R.drawable.ic_search_big, label = "Search", route = "search")
-    object Library : Routes(icon = R.drawable.ic_library_big, label = "Library", route = "library")
+    object Library : Routes(icon = R.drawable.ic_library_big, label = "Your Library", route = "library")
+    object Premium : Routes(icon = R.drawable.ic_premium, label = "Premium", route = "premium")
+    object Create : Routes(icon = R.drawable.ic_add, label = "Create", route = "create")
     object Album : Routes(0, "Album", "album")
     object Player : Routes(0, "Player", "player")
     object Artist : Routes(0, "Artist", "artist")
@@ -21,6 +23,7 @@ sealed class Routes(
     object Liked : Routes(0, "Liked", "liked")
     object Downloads : Routes(0, "Downloads", "downloads")
     object Category : Routes(0, "Category", "category")
+    object Charts : Routes(0, "Charts", "charts")
     object Login : Routes(0, "Login", "login")
     object Settings : Routes(0, "Settings", "settings")
     object History : Routes(0, "History", "history")
@@ -32,6 +35,9 @@ sealed class Routes(
     object MusicSource : Routes(0, "MusicSource", "musicsource")
     object YouTubeLogin : Routes(0, "YouTubeLogin", "youtubelogin")
     object LocalFiles : Routes(0, "LocalFiles", "localfiles")
+    object Profile : Routes(0, "Profile", "profile")
+    object Updates : Routes(0, "Updates", "updates")
+    object Messages : Routes(0, "Messages", "messages")
 }
 
 /** Builds a Browse-category route carrying the search genre and a display title. */

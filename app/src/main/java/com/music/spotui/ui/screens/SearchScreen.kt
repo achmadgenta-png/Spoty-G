@@ -237,7 +237,10 @@ fun SumUpSearchScreen(
                     // Real Spotify opens a genre *catalogue* (a page of curated
                     // playlists) rather than running a keyword song search.
                     BrowseAllSection { genre, title ->
-                        navController.navigate(categoryRoute(genre, title))
+                        // The Charts tile opens the real Charts hub, not a
+                        // generic category grid.
+                        if (title == "Charts") navController.navigate(Routes.Charts.route)
+                        else navController.navigate(categoryRoute(genre, title))
                     }
                 }
             }

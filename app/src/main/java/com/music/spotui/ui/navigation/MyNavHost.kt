@@ -22,6 +22,9 @@ import com.music.spotui.ui.screens.AlbumScreen
 import com.music.spotui.ui.screens.ArtistReleasesScreen
 import com.music.spotui.ui.screens.ArtistScreen
 import com.music.spotui.ui.screens.CategoryScreen
+import com.music.spotui.ui.screens.ChartsScreen
+import com.music.spotui.ui.screens.CreateScreen
+import com.music.spotui.ui.screens.PremiumScreen
 import com.music.spotui.ui.screens.DeezerLoginScreen
 import com.music.spotui.ui.screens.DeezerIntroScreen
 import com.music.spotui.ui.screens.MusicSourceScreen
@@ -32,12 +35,15 @@ import com.music.spotui.ui.screens.HistoryScreen
 import com.music.spotui.ui.screens.HomeScreen
 import com.music.spotui.ui.screens.LibraryScreen
 import com.music.spotui.ui.screens.LikedSongsScreen
+import com.music.spotui.ui.screens.MessagesScreen
 import com.music.spotui.ui.screens.PlayerScreen
 import com.music.spotui.ui.screens.PlaylistScreen
+import com.music.spotui.ui.screens.ProfileScreen
 import com.music.spotui.ui.screens.ShowScreen
 import com.music.spotui.ui.screens.QueueScreen
 import com.music.spotui.ui.screens.SearchScreen
 import com.music.spotui.ui.screens.SettingsScreen
+import com.music.spotui.ui.screens.UpdatesScreen
 import com.music.spotui.ui.viewmodel.PlayerViewModel
 
 @RequiresApi(Build.VERSION_CODES.S)
@@ -111,12 +117,33 @@ fun MyNavHost(
             }
             SearchScreen(navHostController)
         }
+        composable(Routes.Charts.route){
+            LaunchedEffect(playerState) {
+                bottomBarState.value = true
+                bottomBarPlayerState.value = playerState != ""
+            }
+            ChartsScreen(navHostController)
+        }
         composable(Routes.Library.route) {
             LaunchedEffect(playerState) {
                 bottomBarState.value = true
                 bottomBarPlayerState.value = playerState != ""
             }
             LibraryScreen(navHostController)
+        }
+        composable(Routes.Premium.route) {
+            LaunchedEffect(playerState) {
+                bottomBarState.value = true
+                bottomBarPlayerState.value = playerState != ""
+            }
+            PremiumScreen(navHostController)
+        }
+        composable(Routes.Create.route) {
+            LaunchedEffect(playerState) {
+                bottomBarState.value = true
+                bottomBarPlayerState.value = playerState != ""
+            }
+            CreateScreen(navHostController)
         }
         composable(Routes.Player.route){
             LaunchedEffect(playerState) {
@@ -189,6 +216,30 @@ fun MyNavHost(
                 bottomBarPlayerState.value = playerState != ""
             }
             HistoryScreen(navHostController)
+        }
+
+        composable(Routes.Profile.route){
+            LaunchedEffect(playerState) {
+                bottomBarState.value = true
+                bottomBarPlayerState.value = playerState != ""
+            }
+            ProfileScreen(navHostController)
+        }
+
+        composable(Routes.Updates.route){
+            LaunchedEffect(playerState) {
+                bottomBarState.value = true
+                bottomBarPlayerState.value = playerState != ""
+            }
+            UpdatesScreen(navHostController)
+        }
+
+        composable(Routes.Messages.route){
+            LaunchedEffect(playerState) {
+                bottomBarState.value = true
+                bottomBarPlayerState.value = playerState != ""
+            }
+            MessagesScreen(navHostController)
         }
 
         composable(

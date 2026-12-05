@@ -1,5 +1,6 @@
 package com.music.spotui.ui.screens
 
+import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Easing
@@ -39,6 +40,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -136,6 +138,11 @@ fun LyricsScreen(
     val state by vm.state.collectAsState()
     val playback by rememberLyricsPlayback()
     val positionMs = playback.positionMs
+    // Text shared by the header button: the lyrics currently on screen
+    // (title + artist + every line), or null while still loading.
+    val shareText = (state as? LyricsViewModel.State.Loaded)?.let { s ->
+        "$title — $artist\n\n" + s.lyrics.lines.joinToString("\n") { it.text }
+    }
     val targetLanguage = getLyricTranslateLang(context).ifBlank {
         Locale.getDefault().language.ifBlank { "en" }
     }
@@ -198,6 +205,28 @@ fun LyricsScreen(
                     fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                )
+            }
+            IconButton(
+                onClick = {
+                    val text = shareText ?: return@IconButton
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, text)
+                    }
+                    context.startActivity(Intent.createChooser(send, "Share lyrics"))
+                },
+                enabled = shareText != null,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 4.dp)
+                    .size(48.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Share,
+                    contentDescription = "Share lyrics",
+                    tint = if (shareText != null) Color.White else Color.White.copy(alpha = 0.4f),
+                    modifier = Modifier.size(22.dp),
                 )
             }
         }
