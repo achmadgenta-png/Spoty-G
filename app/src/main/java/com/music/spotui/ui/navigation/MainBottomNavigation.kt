@@ -9,9 +9,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -89,7 +88,6 @@ fun MainBottomNavigation(navController: NavHostController, bottomBarState: Mutab
 
                     NavigationBar(
                         modifier = Modifier
-                            .offset(y = 10.dp)
                             .padding(8.dp, 0.dp)
                             .fillMaxWidth(),
                         containerColor = Color.Transparent,
@@ -102,10 +100,14 @@ fun MainBottomNavigation(navController: NavHostController, bottomBarState: Mutab
                             NavigationBarItem(
                                 selected = currentRoute == item.route,
                                 icon = {
+                                    // Fixed 24dp: an icon drawable with a huge
+                                    // intrinsic size (ic_add was 512dp) used to
+                                    // blow the Create tab up to full screen.
                                     Icon(
                                         painter = painterResource(
                                             id = item.icon
-                                        ), contentDescription = "home"
+                                        ), contentDescription = item.label,
+                                        modifier = Modifier.size(24.dp),
                                     )
                                 },
                                 label = {

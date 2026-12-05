@@ -41,8 +41,8 @@ class AlbumViewModel @Inject constructor(private val repository: AppRepository, 
         currentSongState.updatePlayingState(playing)
     }
 
-    fun updateSongState(coverUri: String, title: String, singer: String, playingState: Boolean, songId: Int, songIndex : Int = 0, album : String = "") {
-        currentSongState.updateSongState(coverUri, title, singer, playingState, songId, songIndex, album)
+    fun updateSongState(coverUri: String, title: String, singer: String, playingState: Boolean, songId: Int, songIndex : Int = 0, album : String = "", playContext: String? = null) {
+        currentSongState.updateSongState(coverUri, title, singer, playingState, songId, songIndex, album, playContext)
     }
 
     val likeState = currentSongState.likeState

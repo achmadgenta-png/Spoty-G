@@ -62,6 +62,7 @@ import com.bumptech.glide.integration.compose.placeholder
 import com.music.spotui.R
 import com.music.spotui.data.api.Response
 import com.music.spotui.data.entity.AlbumsModel
+import com.music.spotui.data.preferences.touchLibraryEntryPlayed
 import com.music.spotui.di.Palette
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.ui.components.Loader
@@ -295,6 +296,7 @@ fun PlaylistScreen(navController: NavController, playlistId: String, playlistNam
                                         ) {
                                             playlistViewModel.startShuffled(displaySongs)?.let { first ->
                                                 SongPlayer.playSong(first.url, context)
+                                                touchLibraryEntryPlayed(context, playlistId, playlist.name)
                                                 playlistViewModel.updateSongState(
                                                     first.coverUri,
                                                     first.title,
@@ -303,6 +305,7 @@ fun PlaylistScreen(navController: NavController, playlistId: String, playlistNam
                                                     first.id,
                                                     0,
                                                     playlist.name,
+                                                    playContext = playlist.name,
                                                 )
                                             }
                                         },
@@ -331,6 +334,7 @@ fun PlaylistScreen(navController: NavController, playlistId: String, playlistNam
                                                 else -> {
                                                     playlistViewModel.updateQueue(displaySongs)
                                                     SongPlayer.playSong(displaySongs[0].url, context)
+                                                    touchLibraryEntryPlayed(context, playlistId, playlist.name)
                                                     playlistViewModel.updateSongState(
                                                         displaySongs[0].coverUri,
                                                         displaySongs[0].title,
@@ -338,7 +342,8 @@ fun PlaylistScreen(navController: NavController, playlistId: String, playlistNam
                                                         true,
                                                         displaySongs[0].id,
                                                         0,
-                                                        playlist.name
+                                                        playlist.name,
+                                                        playContext = playlist.name,
                                                     )
                                                 }
                                             }
@@ -382,6 +387,7 @@ fun PlaylistScreen(navController: NavController, playlistId: String, playlistNam
                                 onClick = {
                                     playlistViewModel.updateQueue(displaySongs)
                                     SongPlayer.playSong(song.url, context)
+                                    touchLibraryEntryPlayed(context, playlistId, playlist.name)
                                     playlistViewModel.updateSongState(
                                         song.coverUri,
                                         song.title,
@@ -389,7 +395,8 @@ fun PlaylistScreen(navController: NavController, playlistId: String, playlistNam
                                         true,
                                         song.id,
                                         index,
-                                        playlist.name
+                                        playlist.name,
+                                        playContext = playlist.name,
                                     )
                                 },
                             )

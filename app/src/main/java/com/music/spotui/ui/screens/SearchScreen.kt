@@ -7,7 +7,9 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,9 +24,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -110,6 +114,9 @@ fun SumUpSearchScreen(
     var text by remember {
         mutableStateOf("")
     }
+    // Filter for the results list (All / Songs / Artists / Albums). Resets
+    // whenever the query changes so a new search never shows a stale filter.
+    var filter by remember { mutableStateOf("All") }
     // Recents are the *items opened from results* (songs/artists/albums), not the
     // typed queries, and only appear once the user taps into the search bar.
     var searchFocused by remember { mutableStateOf(false) }
@@ -135,6 +142,15 @@ fun SumUpSearchScreen(
     // One relevance-mixed list (songs, artists, albums interleaved) instead of
     // separate type sections — matches how most music apps present search.
     val mixed = remember(results) { mixSearchResults(results) }
+    // The filter chips narrow that list to one type; "All" keeps the mix.
+    val filteredMixed = remember(mixed, filter) {
+        when (filter) {
+            "Songs" -> mixed.filterIsInstance<SearchRow.Song>()
+            "Artists" -> mixed.filterIsInstance<SearchRow.Artist>()
+            "Albums" -> mixed.filterIsInstance<SearchRow.Album>()
+            else -> mixed
+        }
+    }
 
     LazyColumn(
         contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 130.dp),
@@ -153,6 +169,7 @@ fun SumUpSearchScreen(
                 onFocusChange = { searchFocused = it },
             ) {
                 text = it
+                filter = "All"
                 searchViewModel.search(it)
             }
         }
@@ -218,7 +235,9 @@ fun SumUpSearchScreen(
                                     searchViewModel.startRadioFromSong(song)
                                     SongPlayer.playSong(song.url, context)
                                     searchViewModel.updateSongState(
-                                        song.coverUri, song.title, song.singer, true, song.id, 0, song.album)
+                                        song.coverUri, song.title, song.singer, true, song.id, 0, song.album,
+                                        playContext = "",
+                                    )
                                 }
                                 "artist" -> navController.navigate(artistRoute(item.name, item.key.takeIf { it != item.name }.orEmpty()))
                                 "album" -> navController.navigate(albumRoute(item.name, item.singer))
@@ -245,8 +264,42 @@ fun SumUpSearchScreen(
                 }
             }
         } else {
-            items(mixed.size) { i ->
-                when (val row = mixed[i]) {
+            item { SearchFilterChips(filter) { filter = it } }
+            if (filter == "All") {
+                // Spotify-style Top result: the best match in a big card. An
+                // exact artist-name match wins the card, otherwise the top song.
+                val topArtist = results.artists.firstOrNull()
+                val topSong = results.songs.firstOrNull()
+                val artistWins = topArtist != null && topArtist.name.equals(text.trim(), ignoreCase = true)
+                if (topSong != null || topArtist != null) {
+                    item {
+                        TopResultCard(
+                            song = if (artistWins) null else topSong,
+                            artist = if (artistWins) topArtist else null,
+                            onPlaySong = { s ->
+                                recordRecent(s.toRecentItem())
+                                searchViewModel.startRadioFromSong(s)
+                                SongPlayer.playSong(s.url, context)
+                                searchViewModel.updateSongState(
+                                    s.coverUri, s.title, s.singer, true, s.id, 0, s.album,
+                                    playContext = "",
+                                )
+                            },
+                            onOpenArtist = { a ->
+                                recordRecent(com.music.spotui.data.preferences.RecentItem(
+                                    type = "artist",
+                                    key = a.id.ifBlank { a.name },
+                                    name = a.name,
+                                    image = a.coverUri,
+                                ))
+                                navController.navigate(artistRoute(a.name, a.id))
+                            },
+                        )
+                    }
+                }
+            }
+            items(filteredMixed.size) { i ->
+                when (val row = filteredMixed[i]) {
                     is SearchRow.Song -> com.music.spotui.ui.components.SwipeToQueue(row.song) {
                         SearchSongRow(row.song, searchedList, searchViewModel, onPlayed = {
                             recordRecent(row.song.toRecentItem())
@@ -274,7 +327,8 @@ fun SumUpSearchScreen(
                 }
             }
             // ── Podcasts: shows (→ detail) then individual episodes (→ play) ──
-            if (results.shows.isNotEmpty()) {
+            // Only under "All": the type filters narrow to songs/artists/albums.
+            if (filter == "All" && results.shows.isNotEmpty()) {
                 item { SearchSectionHeader("Podcasts") }
                 items(results.shows.size) { i ->
                     val show = results.shows[i]
@@ -290,7 +344,7 @@ fun SumUpSearchScreen(
                     }
                 }
             }
-            if (results.episodes.isNotEmpty()) {
+            if (filter == "All" && results.episodes.isNotEmpty()) {
                 item { SearchSectionHeader("Episodes") }
                 items(results.episodes.size) { i ->
                     val ep = results.episodes[i]
@@ -327,6 +381,131 @@ private fun mixSearchResults(results: SearchResults): List<SearchRow> {
         if (albums.hasNext()) out += SearchRow.Album(albums.next())
     }
     return out
+}
+
+/** All / Songs / Artists / Albums pills above the results (Spotify-style). */
+@Composable
+private fun SearchFilterChips(selected: String, onSelect: (String) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        listOf("All", "Songs", "Artists", "Albums").forEach { label ->
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(if (selected == label) Color.White else Color(0xFF2A2A2A))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) { onSelect(label) }
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    label,
+                    color = if (selected == label) Color.Black else Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+/** Spotify-style "Top result": the best match in a big card with a play button. */
+@OptIn(ExperimentalGlideComposeApi::class)
+@Composable
+private fun TopResultCard(
+    song: SongsModel?,
+    artist: com.music.spotui.data.entity.ArtistsModel?,
+    onPlaySong: (SongsModel) -> Unit,
+    onOpenArtist: (com.music.spotui.data.entity.ArtistsModel) -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth().padding(16.dp, 4.dp, 16.dp, 8.dp)) {
+        Text(
+            "Top result",
+            color = Color.White,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(bottom = 10.dp),
+        )
+        if (song != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xFF1E1E1E))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) { onPlaySong(song) }
+                    .padding(12.dp),
+            ) {
+                GlideImage(
+                    modifier = Modifier.size(96.dp).clip(RoundedCornerShape(8.dp)),
+                    model = song.coverUri,
+                    contentScale = ContentScale.Crop,
+                    failure = placeholder(R.drawable.placeholder),
+                    loading = placeholder(R.drawable.placeholder),
+                    contentDescription = "",
+                )
+                Column(modifier = Modifier.weight(1f).padding(start = 12.dp, end = 8.dp)) {
+                    Text(song.title, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 2)
+                    Text("Song • ${song.singer}", color = Color.Gray, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                }
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF1ED760))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) { onPlaySong(song) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = "Play",
+                        tint = Color.Black,
+                        modifier = Modifier.size(28.dp),
+                    )
+                }
+            }
+        } else if (artist != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xFF1E1E1E))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) { onOpenArtist(artist) }
+                    .padding(12.dp),
+            ) {
+                GlideImage(
+                    modifier = Modifier.size(96.dp).clip(CircleShape),
+                    model = artist.coverUri,
+                    contentScale = ContentScale.Crop,
+                    failure = placeholder(R.drawable.placeholder),
+                    loading = placeholder(R.drawable.placeholder),
+                    contentDescription = "",
+                )
+                Column(modifier = Modifier.weight(1f).padding(start = 12.dp)) {
+                    Text(artist.name, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 2)
+                    Text("Artist", color = Color.Gray, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                }
+            }
+        }
+    }
 }
 
 /** Maps a tapped search-result song to a persisted recent item. */
@@ -442,6 +621,7 @@ fun SearchSongRow(
                         song.id,
                         0,
                         song.album,
+                        playContext = "",
                     )
                 },
             ),

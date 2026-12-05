@@ -98,12 +98,15 @@ import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
 import com.bumptech.glide.integration.compose.placeholder
 import com.metrolist.spotify.Spotify
+import com.metrolist.spotify.models.SpotifyArtist
+import com.metrolist.spotify.models.SpotifyImage
 import com.metrolist.spotify.models.SpotifySimpleArtist
 import com.metrolist.spotify.models.SpotifyTrack
 import com.music.spotui.R
 import com.music.spotui.data.WrappedStats
 import com.music.spotui.data.api.Api
 import com.music.spotui.data.api.ProfileCache
+import com.music.spotui.data.preferences.YearStats
 import com.music.spotui.data.preferences.getYearStats
 import com.music.spotui.data.preferences.isYearFullyTracked
 import com.music.spotui.di.SongPlayer
@@ -206,23 +209,65 @@ private suspend fun loadStats(context: Context): WrappedStats {
     // Wrapped covers the year: Spotify's long-term range is about the last 12 months.
     val top = Spotify.userTopContent("LONG_TERM").getOrThrow().takeIf { it.tracks.isNotEmpty() }
         ?: Spotify.userTopContent("MID_TERM").getOrThrow()
+    // Spotui's own counts only for a year it saw from the start (not 2026, from December).
+    val local = getYearStats(context, year).takeIf { isYearFullyTracked(context, year) }
+    // Top Artists sometimes comes back empty while Top Songs is fine (the
+    // top-artists field is flaky): derive the artists from the top tracks —
+    // and, failing that, from Spotui's own yearly history — instead of
+    // showing an empty Top Artists list.
+    val artists = top.artists.ifEmpty { artistsFromTracks(top.tracks) }
+        .ifEmpty { artistsFromLocal(local) }
     // Genres, popularity and release dates only come from the public API, which is
     // often rate-limited: best effort, the cards that need them are skipped otherwise.
-    val genres = Spotify.artistsByIds(top.artists.map { it.id }).getOrNull()?.associate { it.id to it.genres }.orEmpty()
+    // Full artist records (photos, genres) for the final artist list, so derived
+    // artists get real photos too instead of placeholder circles.
+    val byId = Spotify.artistsByIds(artists.map { it.id }.filter { it.isNotBlank() })
+        .getOrNull().orEmpty().associateBy { it.id }
     val full = Spotify.tracksByIds(top.tracks.map { it.id }).getOrNull()?.associateBy { it.id }.orEmpty()
     return WrappedStats.from(
         name = ProfileCache.name,
         year = year,
-        artists = top.artists.map { it.copy(genres = genres[it.id].orEmpty()) },
+        artists = artists.map { a ->
+            val e = byId[a.id]
+            if (e == null) a else a.copy(images = e.images.ifEmpty { a.images }, genres = e.genres)
+        },
         tracks = top.tracks.map { t ->
             val f = full[t.id] ?: return@map t
             t.copy(popularity = f.popularity, album = t.album?.copy(releaseDate = f.album?.releaseDate) ?: f.album)
         },
         artistTotal = top.artistTotal,
         trackTotal = top.trackTotal,
-        // Spotui's own counts only for a year it saw from the start (not 2026, from December).
-        local = getYearStats(context, year).takeIf { isYearFullyTracked(context, year) },
+        local = local,
     )
+}
+
+/** Top artists derived from the top tracks: most frequent track artists first. */
+private fun artistsFromTracks(tracks: List<SpotifyTrack>): List<SpotifyArtist> {
+    val order = LinkedHashMap<String, SpotifyArtist>()
+    val counts = HashMap<String, Int>()
+    tracks.forEach { t ->
+        t.artists.forEach { a ->
+            val key = a.id ?: a.name
+            if (key.isBlank() || a.name.isBlank()) return@forEach
+            counts[key] = (counts[key] ?: 0) + 1
+            order.putIfAbsent(key, SpotifyArtist(id = a.id.orEmpty(), name = a.name))
+        }
+    }
+    return order.entries.sortedByDescending { counts[it.key] ?: 0 }.take(10).map { it.value }
+}
+
+/** Last-resort artists from Spotui's own yearly history (name + top cover only). */
+private fun artistsFromLocal(local: YearStats?): List<SpotifyArtist> {
+    val stats = local ?: return emptyList()
+    return stats.artistPlays.entries.sortedByDescending { it.value }.take(10).map { (name, _) ->
+        val image = stats.songs.firstOrNull {
+            it.artist.substringBefore(",").trim().equals(name, ignoreCase = true)
+        }?.image.orEmpty()
+        SpotifyArtist(
+            name = name,
+            images = if (image.isBlank()) emptyList() else listOf(SpotifyImage(url = image)),
+        )
+    }
 }
 
 @Composable
@@ -1106,11 +1151,27 @@ private fun BoxScope.TopArtistsCard(s: WrappedStats) {
                 a.forEachIndexed { i, artist ->
                     val (x, y, d) = spots[i]
                     Appear(delayMs = 120 * i) {
-                        GlideImage(
-                            model = artist.images.firstOrNull()?.url, contentDescription = null, contentScale = ContentScale.Crop,
-                            failure = placeholder(R.drawable.placeholder),
-                            modifier = Modifier.offset(x = (x * 240).dp, y = (y * 150).dp).size(d.dp).clip(CircleShape).border(2.dp, Color.White, CircleShape),
-                        )
+                        val url = artist.images.firstOrNull()?.url.orEmpty()
+                        if (url.isNotBlank()) {
+                            GlideImage(
+                                model = url, contentDescription = null, contentScale = ContentScale.Crop,
+                                failure = placeholder(R.drawable.placeholder),
+                                modifier = Modifier.offset(x = (x * 240).dp, y = (y * 150).dp).size(d.dp).clip(CircleShape).border(2.dp, Color.White, CircleShape),
+                            )
+                        } else {
+                            // No photo (e.g. artist derived from tracks and the
+                            // enrichment failed): initial letter, not a grey CD.
+                            Box(
+                                modifier = Modifier.offset(x = (x * 240).dp, y = (y * 150).dp).size(d.dp).clip(CircleShape)
+                                    .border(2.dp, Color.White, CircleShape).background(Color(0xFF3A2A6E)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    artist.name.firstOrNull()?.uppercase() ?: "♪", color = Lavender,
+                                    fontFamily = SpotifyMixTitle, fontWeight = FontWeight.Black, fontSize = (d / 3).sp,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1125,17 +1186,38 @@ private fun BoxScope.TopArtistsCard(s: WrappedStats) {
 @Composable
 private fun BoxScope.SummaryCard(s: WrappedStats) {
     Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
-        Headline("Your Year in Music", Salmon, size = 20.sp)
+        Headline("Your ${s.year}", Salmon, size = 40.sp)
+        Spacer(Modifier.height(4.dp))
+        Body("Your Year in Music", Salmon)
         Spacer(Modifier.height(14.dp))
         Column(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
                 .background(Brush.linearGradient(listOf(Color(0xFFFF3B6B), Color(0xFF2BFF88), Color(0xFF7FF4FF), Color(0xFF6A5BFF))))
                 .padding(3.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xFF161616)).padding(18.dp),
         ) {
-            GlideImage(
-                model = s.artists.firstOrNull()?.images?.firstOrNull()?.url, contentDescription = null, contentScale = ContentScale.Crop,
-                failure = placeholder(R.drawable.placeholder), modifier = Modifier.fillMaxWidth(0.6f).aspectRatio(1f).align(Alignment.CenterHorizontally),
-            )
+            // Round photo of the #1 artist; the #1 song's album cover when the
+            // artist has no photo — never the grey placeholder CD.
+            val heroImage = s.artists.firstOrNull()?.images?.firstOrNull()?.url
+                ?: s.tracks.firstOrNull()?.album?.images?.firstOrNull()?.url.orEmpty()
+            val heroName = s.artists.firstOrNull()?.name.orEmpty()
+            if (heroImage.isNotBlank()) {
+                GlideImage(
+                    model = heroImage, contentDescription = null, contentScale = ContentScale.Crop,
+                    failure = placeholder(R.drawable.placeholder),
+                    modifier = Modifier.size(180.dp).clip(CircleShape).align(Alignment.CenterHorizontally),
+                )
+            } else if (heroName.isNotBlank()) {
+                Box(
+                    modifier = Modifier.size(180.dp).clip(CircleShape).background(Color(0xFF2A2A2A))
+                        .align(Alignment.CenterHorizontally),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        heroName.first().uppercase(), color = Salmon,
+                        fontFamily = SpotifyMixTitle, fontWeight = FontWeight.Black, fontSize = 72.sp,
+                    )
+                }
+            }
             Spacer(Modifier.height(16.dp))
             Row {
                 SummaryColumn("Top Artists", s.artists.take(5).map { it.name }, Modifier.weight(1f))

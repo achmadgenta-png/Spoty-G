@@ -181,7 +181,9 @@ object SongPlayer {
         return if (spotifyTrackId.isBlank()) searchText else "$SPOTIFY_TRACK_PREFIX$spotifyTrackId|$searchText"
     }
 
-    private val featSearchPattern = Regex("""\s*[\(\[]\s*(feat|ft)\..*?[\)\]]""", RegexOption.IGNORE_CASE)
+    // "(feat. X)", "(ft. X)", "(with X)" and "[feat. X]" are credits, not part of
+    // the song title — strip them so "lovely (with Khalid)" still matches "lovely".
+    private val featSearchPattern = Regex("""\s*[\(\[]\s*(feat|ft|with)\b\.?.*?[\)\]]""", RegexOption.IGNORE_CASE)
 
     /** What the queue registered for [song], so lossless matching needs no Spotify lookup. */
     private fun losslessTrackInfo(song: String): com.music.spotui.lossless.LosslessSource.TrackInfo {
@@ -351,8 +353,10 @@ object SongPlayer {
                 }
             }
             // Fresh YouTube resolve (saved video match cleared above, so this can
-            // pick a different candidate, including the video fallback).
+            // pick a different candidate, including the video fallback). Tried
+            // twice: a transient YouTube search failure must not end the track.
             val playback = resolveYtPlayback(song, quality.audioQuality, appContext, skipSavedMatch = true)
+                ?: resolveYtPlayback(song, quality.audioQuality, appContext, skipSavedMatch = true)
             if (playback != null) {
                 val ytQuality = ytQualityLabel(playback)
                 currentSource = "YouTube"; currentQuality = ytQuality
@@ -861,7 +865,11 @@ object SongPlayer {
             // a stale "FLAC 24-bit" badge on a YouTube stream.
             currentQuality = ""
         }
+        // One automatic retry with a fresh search (saved match skipped): YouTube
+        // searches sometimes fail transiently (PoToken / bot check) and the same
+        // track plays fine a moment later — don't give up at 0:00 on the first miss.
         val playback = resolveYtPlayback(song, quality.audioQuality, appContext)
+            ?: resolveYtPlayback(song, quality.audioQuality, appContext, skipSavedMatch = true)
             ?: return heldDeezer?.let(::useHeldDeezer)
         val ytQuality = ytQualityLabel(playback)
         if (forPlayback) currentQuality = ytQuality
@@ -1035,8 +1043,10 @@ object SongPlayer {
 
         val expectedDurationSec = expectedDurationMs / 1000.0
         val candidateDuration = candidate.duration
+        // Loose duration tolerance: a few seconds' difference (live intro,
+        // silence padding, a different upload) must not reject the right track.
         val durationScore = if (expectedDurationSec > 0 && candidateDuration != null) {
-            (1.0 - abs(candidateDuration - expectedDurationSec) * 2.0 / expectedDurationSec)
+            (1.0 - abs(candidateDuration - expectedDurationSec) / expectedDurationSec)
                 .coerceIn(0.0, 1.0)
         } else {
             null
@@ -1083,10 +1093,10 @@ object SongPlayer {
         val albumUseful = albumScore?.let { it >= 0.45 } ?: false
         val hasDuration = durationScore != null
         val minScore = when {
-            hasDuration && item.isVideoSong -> 1.55
-            hasDuration -> 2.25
-            item.isVideoSong -> 0.78
-            else -> 1.35
+            hasDuration && item.isVideoSong -> 1.4
+            hasDuration -> 2.0
+            item.isVideoSong -> 0.7
+            else -> 1.2
         }
 
         // Duration is deliberately weighted heavily, as in spotify_to_ytmusic,
@@ -1098,11 +1108,11 @@ object SongPlayer {
         val hasUnexpectedHardAlternate = hardVersionMarkers(unexpectedAlternates).isNotEmpty()
         return score >= minScore &&
             !hasUnexpectedHardAlternate &&
-            titleScore >= 0.45 &&
+            titleScore >= 0.35 &&
             (
-                artistEvidenceScore >= 0.32 ||
+                artistEvidenceScore >= 0.25 ||
                     (albumUseful && artistEvidenceScore >= 0.18) ||
-                    (durationStrong && artistEvidenceScore >= 0.25)
+                    (durationStrong && artistEvidenceScore >= 0.20)
                 )
     }
 
@@ -1164,9 +1174,14 @@ object SongPlayer {
             return found
         }
 
+        // Titles with "(feat. …)" / "(with …)" / trailing "…" sometimes confuse
+        // YouTube's search — also try the bare title so the track is still found.
+        val looseText = cleanSpotifySearchTitle(searchText)
+            .replace(Regex("""[….]+$"""), "").trim()
         val searchQueries = buildList {
             if (wantExplicit == true && !exactMeta?.isrc.isNullOrBlank()) add(exactMeta!!.isrc)
             add(searchText)
+            if (looseText.isNotBlank() && !looseText.equals(searchText, true)) add(looseText)
             if (wantExplicit == true) add("$searchText explicit")
         }.distinct()
         val hits = searchQueries.flatMap { searchSongs(it) }.distinctBy { it.id }
@@ -1189,9 +1204,9 @@ object SongPlayer {
             var s = 0
             if (cleanTitle.isNotEmpty() && qn.contains(cleanTitle)) s += 1
             if (h.artists.any { a -> norm(a.name).let { it.isNotEmpty() && qn.contains(it) } }) s += 2
-            // Within ~4s of the Spotify track length → very likely the same recording.
+            // Within ~10s of the Spotify track length → very likely the same recording.
             val hDur = h.duration
-            if (wantSec != null && hDur != null && kotlin.math.abs(hDur - wantSec) <= 4) s += 2
+            if (wantSec != null && hDur != null && kotlin.math.abs(hDur - wantSec) <= 10) s += 2
             h to s
         }
         val transferScored = if (exactMeta != null) {
@@ -1200,11 +1215,11 @@ object SongPlayer {
             emptyList()
         }
         // A hit is "verified" as the right recording when its artist matches the
-        // query, OR (when we know the Spotify length) its duration is within ~4s.
+        // query, OR (when we know the Spotify length) its duration is within ~10s.
         fun verified(h: SongItem): Boolean {
             val artistOk = h.artists.any { a -> norm(a.name).let { it.isNotEmpty() && qn.contains(it) } }
             val d = h.duration
-            val durOk = wantSec != null && d != null && kotlin.math.abs(d - wantSec) <= 4
+            val durOk = wantSec != null && d != null && kotlin.math.abs(d - wantSec) <= 10
             return artistOk || durOk
         }
         fun isRequestedEdition(item: SongItem): Boolean = when (wantExplicit) {
@@ -1216,29 +1231,37 @@ object SongPlayer {
         fun explicitFirst(list: List<SongItem>) =
             if (wantExplicit != null) list.sortedByDescending { it.explicit == wantExplicit } else list
         val ordered = if (transferScored.isNotEmpty()) {
-            val accepted = transferScored
+            val ranked = transferScored.sortedWith(
+                compareByDescending<CandidateScore> { it.item.explicit == wantExplicit || wantExplicit == null }
+                    .thenByDescending { it.score }
+            )
+            // Strict pass: an acceptable match in the requested edition.
+            val accepted = ranked
                 .filter { it.isAcceptableMatch() }
                 .filter { isRequestedEdition(it.item) }
-                .sortedWith(
-                    compareByDescending<CandidateScore> { it.item.explicit == wantExplicit || wantExplicit == null }
-                        .thenByDescending { it.score }
-                )
                 .map { it.item }
-            if (accepted.isEmpty()) {
-                val best = transferScored.maxByOrNull { it.score }
+            if (accepted.isNotEmpty()) {
+                accepted.distinctBy { it.id }
+            } else {
+                val best = ranked.firstOrNull()
                 Log.w(
                     TAG,
-                    "resolveVideoId: rejecting weak YouTube match for '$searchText' " +
+                    "resolveVideoId: no acceptable match for '$searchText' " +
                         "(best='${best?.item?.title}' score=${"%.2f".format(best?.score ?: 0.0)} " +
                         "title=${"%.2f".format(best?.titleScore ?: 0.0)} " +
                         "artist=${"%.2f".format(best?.artistEvidenceScore ?: 0.0)} " +
                         "duration=${"%.2f".format(best?.durationScore ?: 0.0)} " +
                         "album=${"%.2f".format(best?.albumScore ?: 0.0)} " +
-                        "alt=${best?.unexpectedAlternates.orEmpty().joinToString("/")})",
+                        "alt=${best?.unexpectedAlternates.orEmpty().joinToString("/")}) — best-effort fallback",
                 )
-                return emptyList()
+                // Never fail the track outright here: first try acceptable
+                // matches in ANY edition (explicit vs clean must not stop
+                // playback), then the best-scoring few — a close match beats
+                // silence at 0:00.
+                val anyEdition = ranked.filter { it.isAcceptableMatch() }.map { it.item }
+                (if (anyEdition.isNotEmpty()) anyEdition else ranked.take(3).map { it.item })
+                    .distinctBy { it.id }
             }
-            accepted.distinctBy { it.id }
         } else {
             // Legacy/plain queries without registered Spotify metadata: keep the
             // old best-effort ordering.
@@ -1624,10 +1647,30 @@ object SongPlayer {
         player = null
     }
 
+    /**
+     * A track longer than 24h does not exist: anything above this from the
+     * player (TIME_UNSET mishandled, a bad DASH manifest, a scraped web
+     * duration) is garbage, not a length. Fall back to Spotify's durationMs
+     * for the current track instead of showing e.g. "125371992314:07".
+     */
+    private const val MAX_SANE_DURATION_MS = 86_400_000L
+
     fun getDuration(): Long {
-        if (webPlaybackActive()) return SpotifyWebPlayer.durationMs
-        return player?.duration ?: 0L
+        if (webPlaybackActive()) {
+            val web = SpotifyWebPlayer.durationMs
+            if (web in 1..MAX_SANE_DURATION_MS) return web
+            return spotifyDurationMs()
+        }
+        val d = player?.duration ?: 0L
+        if (d in 1..MAX_SANE_DURATION_MS) return d
+        // Stream length unknown (TIME_UNSET / 0) or absurd: use Spotify's
+        // metadata length so the player shows a real time like 3:39.
+        return spotifyDurationMs()
     }
+
+    /** Spotify's durationMs for the current track, or 0 when unknown. */
+    private fun spotifyDurationMs(): Long =
+        (durationRegistry[currentRequest] ?: 0).toLong().takeIf { it > 0 } ?: 0L
 
     fun getCurrentPosition(): Long {
         if (webPlaybackActive()) return SpotifyWebPlayer.positionMs

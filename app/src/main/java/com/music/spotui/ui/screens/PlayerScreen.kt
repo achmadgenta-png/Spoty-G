@@ -403,11 +403,14 @@ fun PlayerScreen(navController: NavController) {
             }
             //Spacer(modifier = Modifier.padding(30.dp))
 
+            // Controls wrap their content (no fixed height): on short/scaled
+            // displays the fixed 300dp box used to clip or overlap the slider
+            // and transport buttons. The artwork above is the flexible part
+            // (weight 1f) and shrinks instead, so the controls always fit.
             Column(
                 verticalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier
-                    .height(300.dp)
-                    .padding(0.dp, 0.dp, 0.dp, 50.dp)
+                    .padding(0.dp, 0.dp, 0.dp, 24.dp)
             ){
                 // Reads each 300ms tick (songProgress recomposition) so it reflects
                 // the current engine — Spotify vs Lossless (Soulseek) vs YouTube.
@@ -1060,6 +1063,31 @@ private fun PlayerExtraControls(
     // Re-resolve per track: the audio session only exists once a player does.
     val eqIntent = remember(playerViewModel.currentSongId.value) { equalizerIntent(context) }
 
+    // Sleep timer quick chip: cycles Off → 15 → 30 → 45 → 60 min (the same
+    // timer the options sheet sets) and shows the minutes left while one runs.
+    val sleepOptions = listOf(0, 15, 30, 45, 60)
+    fun sleepLeftMinutes(): Int =
+        ((SongPlayer.sleepTimerEndAt - System.currentTimeMillis()) / 60_000L).toInt().coerceAtLeast(0)
+    var sleepMinutes by remember {
+        val left = sleepLeftMinutes()
+        mutableIntStateOf(if (left > 0) sleepOptions.minByOrNull { kotlin.math.abs(it - left) } ?: 0 else 0)
+    }
+    var sleepLeftMin by remember { mutableIntStateOf(sleepMinutes) }
+    // Keep the chip in sync when the timer is set/cleared from the options sheet.
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(15_000L)
+            val end = SongPlayer.sleepTimerEndAt
+            if (end > 0) {
+                sleepLeftMin = sleepLeftMinutes()
+                if (sleepMinutes == 0) sleepMinutes = sleepOptions.minByOrNull { kotlin.math.abs(it - sleepLeftMin) } ?: 0
+            } else {
+                sleepLeftMin = 0
+                if (sleepMinutes != 0) sleepMinutes = 0
+            }
+        }
+    }
+
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1077,6 +1105,16 @@ private fun PlayerExtraControls(
             label = "Autoplay",
             selected = autoplayOn,
             onClick = { playerViewModel.setAutoplayEnabled(!autoplayOn) },
+        )
+        PlayerControlChip(
+            label = if (sleepMinutes > 0) "Sleep ${sleepLeftMin}m" else "Sleep timer",
+            selected = sleepMinutes > 0,
+            onClick = {
+                val next = sleepOptions[(sleepOptions.indexOf(sleepMinutes) + 1) % sleepOptions.size]
+                sleepMinutes = next
+                sleepLeftMin = next
+                if (next == 0) SongPlayer.cancelSleepTimer() else SongPlayer.setSleepTimer(next * 60_000L)
+            },
         )
         PlayerControlChip(
             label = PLAYBACK_SPEED_LABELS[speedIdx],

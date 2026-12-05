@@ -27,6 +27,9 @@ data class YearStats(
     /** Most played first. */
     val songs: List<YearSong>,
     val artistPlays: Map<String, Int>,
+    /** Plays per playlist (most played first when sorted by the caller). Only
+     *  filled for plays started from a playlist screen, from v2 onwards. */
+    val playlistPlays: Map<String, Int> = emptyMap(),
 ) {
     fun song(title: String, artist: String): YearSong? =
         songs.firstOrNull { it.title.equals(title, true) && it.artist.substringBefore(",").trim().equals(artist.substringBefore(",").trim(), true) }
@@ -59,8 +62,10 @@ fun isYearFullyTracked(context: Context, year: Int): Boolean {
     return since < Calendar.getInstance().apply { set(year, 0, 1, 0, 0, 0) }.timeInMillis
 }
 
-/** Count a play that just started. */
-fun recordYearPlay(context: Context, title: String, artist: String, image: String, ts: Long = System.currentTimeMillis()) {
+/** Count a play that just started. [playlist] is the playlist the play was
+ *  started from ("" when unknown) — recorded so a future Wrapped can show
+ *  Top Playlists. Only plays from v2 onwards carry it; old data has none. */
+fun recordYearPlay(context: Context, title: String, artist: String, image: String, ts: Long = System.currentTimeMillis(), playlist: String = "") {
     if (title.isBlank()) return
     synchronized(lock) {
         val year = yearOf(ts)
@@ -76,6 +81,10 @@ fun recordYearPlay(context: Context, title: String, artist: String, image: Strin
         s.optJSONArray("m")?.let { m -> val mo = monthOf(ts); m.put(mo, m.optInt(mo) + 1) }
         val artists = o.optJSONObject("artists") ?: JSONObject().also { o.put("artists", it) }
         artist.split(",").map { it.trim() }.filter { it.isNotBlank() }.forEach { a -> artists.put(a, artists.optInt(a) + 1) }
+        if (playlist.isNotBlank()) {
+            val pls = o.optJSONObject("pl") ?: JSONObject().also { o.put("pl", it) }
+            pls.put(playlist, pls.optInt(playlist) + 1)
+        }
         store(context, year, o)
     }
 }
@@ -102,5 +111,7 @@ fun getYearStats(context: Context, year: Int = yearOf(System.currentTimeMillis()
         ?.sortedByDescending { it.plays }?.toList().orEmpty()
     val artistsObj = o.optJSONObject("artists")
     val artists = artistsObj?.keys()?.asSequence()?.associateWith { artistsObj.optInt(it) }.orEmpty()
-    YearStats(year, o.optJSONObject("first")?.toSong(), o.optLong("ms"), songs, artists)
+    val plObj = o.optJSONObject("pl")
+    val playlists = plObj?.keys()?.asSequence()?.associateWith { plObj.optInt(it) }.orEmpty()
+    YearStats(year, o.optJSONObject("first")?.toSong(), o.optLong("ms"), songs, artists, playlists)
 }

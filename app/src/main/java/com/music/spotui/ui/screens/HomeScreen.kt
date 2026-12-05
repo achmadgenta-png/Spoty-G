@@ -369,9 +369,9 @@ private fun HomePill(label: String, selected: Boolean = false, onClick: () -> Un
             .clip(RoundedCornerShape(50))
             .background(if (selected) Color(0xFF1ED760) else Color(0xFF2A2A2A))
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 7.dp),
     ) {
-        Text(text = label, color = if (selected) Color.Black else Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        Text(text = label, color = if (selected) Color.Black else Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
     }
 }
 
@@ -409,13 +409,14 @@ private fun UpdateButton() {
                     ).show()
                 }
             }
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 7.dp),
     ) {
         Text(
             text = if (found != null) "Update ${found.version}" else "Spoty G $current",
             color = if (found != null) Color.Black else Color.White,
-            fontSize = 13.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.Bold,
+            maxLines = 1,
         )
     }
 }

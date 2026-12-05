@@ -302,12 +302,15 @@ class PlayerViewModel @Inject constructor(private val currentSongState: CurrentS
         }
     }
     fun formatDuration(durationMillis: Long): String {
+        // Guard against garbage durations (TIME_UNSET, a bad manifest, a scraped
+        // web value): anything negative or longer than a day is not a track length.
+        if (durationMillis < 0 || durationMillis > 86_400_000L) return "0:00"
         val minutes = TimeUnit.MILLISECONDS.toMinutes(durationMillis)
         val seconds = TimeUnit.MILLISECONDS.toSeconds(durationMillis) - TimeUnit.MINUTES.toSeconds(minutes)
         return String.format("%01d:%02d", minutes, seconds)
     }
-    fun updateSongState(coverUri: String, title: String, singer: String, playingState: Boolean, songId : Int, songIndex : Int = 0, album : String = "") {
-        currentSongState.updateSongState(coverUri, title, singer, playingState, songId, songIndex, album)
+    fun updateSongState(coverUri: String, title: String, singer: String, playingState: Boolean, songId : Int, songIndex : Int = 0, album : String = "", playContext: String? = null) {
+        currentSongState.updateSongState(coverUri, title, singer, playingState, songId, songIndex, album, playContext)
     }
 
     fun updateShuffleState(shuffleState : Boolean){

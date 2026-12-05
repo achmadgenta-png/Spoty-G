@@ -18,9 +18,8 @@ android {
         minSdk = 26
         targetSdk = 34
         // Version reset to 1 / 1 for Spoty G as a new app (user-approved, 2026-12-05).
-        // NOTE: versionCode 1 is LOWER than the previously shipped 20, so this build
-        // cannot upgrade an existing install — uninstall the old Spoty G first.
-        versionCode = 1
+        // v2 bumps versionCode to 2 (versionName stays "1") so it upgrades v1 directly.
+        versionCode = 2
         versionName = "1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

@@ -75,8 +75,10 @@ object SpotifyWebPlayer {
                     val s = r?.trim('"') ?: ""
                     val parts = s.split("|")
                     if (parts.size == 3) {
-                        parts[0].toDoubleOrNull()?.let { if (it >= 0) positionMs = (it * 1000).toLong() }
-                        parts[1].toDoubleOrNull()?.let { if (it >= 0) durationMs = (it * 1000).toLong() }
+                        // Sanitize: a scraped duration above 24h (or a position
+                        // past it) is a bad scrape, not a track length.
+                        parts[0].toDoubleOrNull()?.let { if (it in 0.0..86400.0) positionMs = (it * 1000).toLong() }
+                        parts[1].toDoubleOrNull()?.let { if (it in 0.0..86400.0) durationMs = (it * 1000).toLong() }
                         isPlaying = parts[2] == "1"
                         onStateChanged?.invoke()
                     }

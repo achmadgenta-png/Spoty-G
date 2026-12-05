@@ -142,7 +142,16 @@ class CurrentSongState @Inject constructor() {
         likeState.value = newLikeState
     }
 
-    fun updateSongState(coverUri: String, title: String, singer: String, playingState: Boolean, songId : Int, songIndex : Int, album : String) {
+    /** The playlist the current queue was started from ("" when not a playlist
+     *  play). Kept across next/prev inside the same queue so every track of a
+     *  playlist play is counted for that playlist. */
+    @Volatile private var lastPlayContext: String = ""
+
+    fun updateSongState(coverUri: String, title: String, singer: String, playingState: Boolean, songId : Int, songIndex : Int, album : String, playContext: String? = null) {
+        // playContext: non-blank sets the playlist context, "" clears it (a
+        // single-song play from Search etc.), null keeps the previous one
+        // (next/prev inside the same queue).
+        if (playContext != null) lastPlayContext = playContext
         _coverUri.value = coverUri
         _title.value = title
         _album.value = album
@@ -183,6 +192,7 @@ class CurrentSongState @Inject constructor() {
                 lastYearPlayKey = playKey
                 com.music.spotui.data.preferences.recordYearPlay(
                     com.music.spotui.MyApplication.instance, title, singer, coverUri,
+                    playlist = lastPlayContext,
                 )
             }
         }

@@ -70,6 +70,7 @@ import com.music.spotui.data.preferences.isAlbumLiked
 import com.music.spotui.data.preferences.isSongLiked
 import com.music.spotui.data.preferences.removeLikedAlbumId
 import com.music.spotui.data.preferences.removeLikedSongId
+import com.music.spotui.data.preferences.touchLibraryEntryPlayed
 import com.music.spotui.di.Palette
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.ui.components.LikedSongsScreen
@@ -380,6 +381,7 @@ fun SumUpAlbumScreen(
                                     ) {
                                         albumViewModel.startShuffled(albumSongs)?.let { first ->
                                             SongPlayer.playSong(first.url, context)
+                                            touchLibraryEntryPlayed(context, "", albumName)
                                             albumViewModel.updateSongState(
                                                 first.coverUri,
                                                 first.title,
@@ -388,6 +390,7 @@ fun SumUpAlbumScreen(
                                                 first.id,
                                                 0,
                                                 albumName,
+                                                playContext = "",
                                             )
                                         }
                                     },
@@ -417,6 +420,7 @@ fun SumUpAlbumScreen(
                                             else -> {
                                                 albumViewModel.updateQueue(albumSongs)
                                                 SongPlayer.playSong(albumSongs[0].url, context)
+                                                touchLibraryEntryPlayed(context, "", albumName)
                                                 albumViewModel.updateSongState(
                                                     albumSongs[0].coverUri,
                                                     albumSongs[0].title,
@@ -424,7 +428,8 @@ fun SumUpAlbumScreen(
                                                     true,
                                                     albumSongs[0].id,
                                                     0,
-                                                    albumName
+                                                    albumName,
+                                                    playContext = "",
                                                 )
                                             }
                                         }
@@ -480,6 +485,7 @@ fun SumUpAlbumScreen(
                                 onClick = {
                                     albumViewModel.updateQueue(albumSongs)
                                     SongPlayer.playSong(albumSongs[song].url, context)
+                                    touchLibraryEntryPlayed(context, "", albumName)
                                     albumViewModel.updateSongState(
                                         albumSongs[song].coverUri,
                                         albumSongs[song].title,
@@ -487,7 +493,8 @@ fun SumUpAlbumScreen(
                                         true,
                                         albumSongs[song].id,
                                         song,
-                                        albumName
+                                        albumName,
+                                        playContext = "",
                                     )
                                 },
                             )
