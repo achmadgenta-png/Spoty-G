@@ -35,7 +35,6 @@ import com.music.spotui.ui.screens.HistoryScreen
 import com.music.spotui.ui.screens.HomeScreen
 import com.music.spotui.ui.screens.LibraryScreen
 import com.music.spotui.ui.screens.LikedSongsScreen
-import com.music.spotui.ui.screens.MessagesScreen
 import com.music.spotui.ui.screens.PlayerScreen
 import com.music.spotui.ui.screens.PlaylistScreen
 import com.music.spotui.ui.screens.ProfileScreen
@@ -232,14 +231,6 @@ fun MyNavHost(
                 bottomBarPlayerState.value = playerState != ""
             }
             UpdatesScreen(navHostController)
-        }
-
-        composable(Routes.Messages.route){
-            LaunchedEffect(playerState) {
-                bottomBarState.value = true
-                bottomBarPlayerState.value = playerState != ""
-            }
-            MessagesScreen(navHostController)
         }
 
         composable(

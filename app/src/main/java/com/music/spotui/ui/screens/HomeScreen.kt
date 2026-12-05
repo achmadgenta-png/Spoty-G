@@ -334,10 +334,6 @@ private fun ProfileMenuSheet(
                 }
                 runCatching { context.startActivity(android.content.Intent.createChooser(send, "Invite friends")) }
             }
-            ProfileMenuRow("Messages") {
-                onDismiss()
-                navController.navigate(Routes.Messages.route)
-            }
             HorizontalDivider(color = Color(0xFF2A2A2A))
             ProfileMenuRow("Log out", tint = Color(0xFFE57373)) {
                 com.music.spotui.data.api.SpotifySession.setSpDc(context, "")

@@ -37,7 +37,6 @@ sealed class Routes(
     object LocalFiles : Routes(0, "LocalFiles", "localfiles")
     object Profile : Routes(0, "Profile", "profile")
     object Updates : Routes(0, "Updates", "updates")
-    object Messages : Routes(0, "Messages", "messages")
 }
 
 /** Builds a Browse-category route carrying the search genre and a display title. */
